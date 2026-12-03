@@ -13,6 +13,7 @@ import (
 
 	"github.com/OWNER/snapdunk/internal/build"
 	"github.com/OWNER/snapdunk/internal/config"
+	"github.com/OWNER/snapdunk/internal/project"
 	"github.com/OWNER/snapdunk/internal/snapshot"
 	"github.com/OWNER/snapdunk/internal/version"
 )
@@ -39,6 +40,7 @@ const (
 	scrPerms
 	scrSettings
 	scrSummary
+	scrOpen
 )
 
 // Model is the root Bubble Tea model.
@@ -64,6 +66,8 @@ type Model struct {
 	set     settingsState
 	pkg     build.Settings
 	ex      exportState
+	proj    *project.Project
+	open    openState
 
 	flash string // one-line status message
 	err   error
@@ -158,6 +162,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.keySettings(msg)
 	case scrSummary:
 		return m.keySummary(msg)
+	case scrOpen:
+		return m.keyOpen(msg)
 	}
 	return m, nil
 }
@@ -200,6 +206,8 @@ func (m Model) View() string {
 		return m.viewSettings()
 	case scrSummary:
 		return m.viewSummary()
+	case scrOpen:
+		return m.viewOpen()
 	}
 	return ""
 }
@@ -228,6 +236,9 @@ func (m Model) frame(title, body string, km help.KeyMap) string {
 	w := max(m.width, 40)
 	left := headerStyle.Render("snapdunk " + version.Version)
 	right := headerInfo.Render(title)
+	if m.proj != nil {
+		right = headerInfo.Render("▣ "+m.proj.Name) + right
+	}
 	if m.opts.RootOverride {
 		right = headerInfo.Render("--root") + right
 	} else if config.IsRoot() {

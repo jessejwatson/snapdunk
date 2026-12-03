@@ -109,6 +109,7 @@ func (m Model) keySettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k {
 	case "esc":
 		m.syncSettings()
+		m.saveProject()
 		m.scr = scrDiff
 		return m, nil
 	case "tab", "down":
@@ -179,6 +180,7 @@ func (m Model) keySettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // settingsNext validates and moves on to the export summary.
 func (m Model) settingsNext() (tea.Model, tea.Cmd) {
 	m.syncSettings()
+	m.saveProject()
 	if err := m.pkg.Validate(); err != nil {
 		m.set.err = err.Error()
 		return m, nil

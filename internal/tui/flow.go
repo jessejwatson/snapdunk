@@ -1,16 +1,14 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/OWNER/snapdunk/internal/build"
-	"github.com/OWNER/snapdunk/internal/config"
+	"github.com/OWNER/snapdunk/internal/project"
 	"github.com/OWNER/snapdunk/internal/snapshot"
 )
 
@@ -28,9 +26,17 @@ func (m Model) keyName(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.flash = "Use letters, digits, space, dot, dash or underscore"
 			return m, nil
 		}
+		p, err := project.Create(v)
+		if errors.Is(err, project.ErrExists) {
+			m.flash = "A project called " + v + " already exists — pick another name or open it from the welcome screen"
+			return m, nil
+		} else if err != nil {
+			m.flash = "Can't create project: " + err.Error()
+			return m, nil
+		}
 		m.name.Blur()
-		m.pkg = build.DefaultSettings(v, config.DesktopDir())
-		m.pkg.ScriptsDir = filepath.Join(os.TempDir(), fmt.Sprintf("snapdunk-%d", os.Getpid()), "scripts")
+		m.proj = p
+		m.pkg = p.Package
 		m.scr = scrMode
 		m.menu = int(m.mode)
 		return m, nil
@@ -50,8 +56,11 @@ func (m Model) viewName() string {
 func (m Model) keyMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
-		m.scr = scrName
-		return m, m.name.Focus()
+		// The project already exists (as "not started"); go back to the menu.
+		m.proj = nil
+		m.scr = scrWelcome
+		m.menu = 0
+		return m, nil
 	case "c":
 		m.checksum = !m.checksum
 	case "enter":
@@ -81,6 +90,10 @@ func (m Model) viewMode() string {
 
 func (m Model) startScan(phase int) (tea.Model, tea.Cmd) {
 	m.phase = phase
+	if phase == 1 && m.proj != nil {
+		m.proj.Mode, m.proj.Checksum = m.mode, m.checksum
+		m.proj.Roots, m.proj.RootOverride = m.opts.Roots, m.opts.RootOverride
+	}
 	label := "Taking the baseline snapshot…"
 	if phase == 2 {
 		label = "Taking the second snapshot…"
@@ -103,9 +116,21 @@ func (m Model) onScanDone(msg scanDoneMsg) (tea.Model, tea.Cmd) {
 	if m.phase == 1 {
 		m.before = msg.snap
 		m.scr = scrReady
+		if err := m.proj.SaveSnapshot("before", m.before); err != nil {
+			m.flash = "Could not save snapshot: " + err.Error()
+		} else {
+			m.proj.Stage = project.StageBaseline
+			m.saveProject()
+		}
 		return m, nil
 	}
 	m.after = msg.snap
+	if err := m.proj.SaveSnapshot("after", m.after); err != nil {
+		m.flash = "Could not save snapshot: " + err.Error()
+	} else {
+		m.proj.Stage = project.StageDiffed
+		m.saveProject()
+	}
 	m.changes = snapshot.Diff(m.before, m.after, m.mode)
 	return m.enterDiff()
 }
@@ -129,5 +154,6 @@ func (m Model) viewReady() string {
 	}
 	b.WriteString(boxStyle.Render(titleStyle.Render("Ready.") + "\n\n" +
 		"Install your software, then press " + titleStyle.Render("Enter") + " to take the second snapshot."))
+	b.WriteString("\n\n" + dimStyle.Render("Need a reboot? The baseline is saved — quit, reboot, then rerun snapdunk and choose\n\"Open saved project\" → "+m.proj.Name+"."))
 	return m.frame("Ready", b.String(), simpleKeys("enter", "second snapshot", "q", "quit"))
 }

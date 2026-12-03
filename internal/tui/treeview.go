@@ -80,7 +80,12 @@ func (m Model) keyDiff(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	cur := t.current()
 	switch msg.String() {
 	case "q":
-		return m, tea.Quit
+		return m.quit()
+	case "w":
+		m.saveProject()
+		if m.flash == "" {
+			m.flash = "Saved to " + m.proj.Dir
+		}
 	case "up", "k":
 		t.cursor = max(t.cursor-1, 0)
 	case "down", "j":
@@ -260,7 +265,7 @@ func (m Model) viewDiff() string {
 	}
 	return m.frame("Changes", b.String(), simpleKeys(
 		"↑↓/jk", "move", "←→/hl", "fold", "space", "include", "/", "filter",
-		"s", "selected only", "a", "add path", "p", "permissions", "n", "next: settings", "E/C", "expand/collapse all", "q", "quit"))
+		"s", "selected only", "a", "add path", "p", "permissions", "n", "next: settings", "w", "save", "E/C", "expand/collapse all", "q", "quit"))
 }
 
 func checkbox(n *tree.Node) string {

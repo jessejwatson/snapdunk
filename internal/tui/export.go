@@ -71,7 +71,7 @@ func (m Model) keySummary(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case e.done:
 		switch msg.String() {
 		case "q":
-			return m, tea.Quit
+			return m.quit()
 		case "esc", "b":
 			m.scr = scrDiff
 		case "enter", "s":
@@ -85,7 +85,7 @@ func (m Model) keySummary(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		return m.startExport()
 	case "q":
-		return m, tea.Quit
+		return m.quit()
 	}
 	return m, nil
 }
