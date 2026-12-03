@@ -8,147 +8,174 @@
 
 **Fix.**
 - `tree.Node.EditReason()` returns "" when a node is editable, or a sentence saying why it isn't (virtual group, deleted item, nothing inside is included). The TUI shows that sentence.
-- The permissions dialog reads defaults from the live file (`StatEntry`) when the node has no snapshot entry.
-- `PlanFromTree` emits a `PermOnly` item for an included context folder that carries a permission edit. Staging applies it to the staged copy of that folder without copying the folder's contents.
-- Tests: `TestEditReason`, `TestPermOnContextFolder`.
+- The permissions dialog reads defaults from the live file when the node has no snapshot entry.
+- `PlanFromTree` emits a `PermOnly` item for an included context folder that carries a permission edit; staging applies it to the staged copy of that folder.
 
 ### Part B: user home files
 
 Anything under `/Users/<name>/` (not `/Users/Shared`) is grouped under a virtual **👤 User home (~)** node at the top of the tree. This covers the live system and, with `--root`, `<root>/Users/<name>/`.
 
-**Settings → User home files.** This section only appears when such items exist.
+**Settings → User home files** (shown only when such items exist):
 
-| Option | Default |
-|---|---|
-| Current logged-in user only | **on** |
-| Existing users (FEU) | off |
-| New users (FUT) | off |
+| Option | Default | Notes |
+|---|---|---|
+| Current logged-in user only | **on** | Install FAILS (preinstall) if nobody is logged in, unless deferral is on |
+| └ If no one is logged in, deliver to the first user who logs in | off | only with Current user; cleared and disabled when Existing users is ticked |
+| Existing users (FEU) | off | mutually exclusive with Current user |
+| New users (FUT) | off | combines with any of the above |
 
-- *Current logged-in user only* and *Existing users* are mutually exclusive: ticking one unticks the other, and `Validate` rejects both.
-- *New users* combines with either.
-- The choice is saved in `project.yaml` (`package.user_home`).
-- Headless: `snapdunk export --user-home current,existing,new,none` (default `current`).
+- Saved in `project.yaml` as `package.user_home: {currentUser, existingUsers, newUsers, deferToFirstLogin}`. Keys missing from older projects get the defaults (current user on).
+- Headless: `snapdunk export --user-home current[,defer][,new] | existing[,new] | new | none` (default `current`).
 
 **.pkg layout**
-- User home files are staged at `/Library/Application Support/snapdunk/<identifier>/userhome/<path in home>`. The staged copy is kept by default; `REMOVE_STAGE=1` in the script removes it.
-- Owner/group edits on these items are dropped, and the perms dialog says so. Mode edits apply.
+- User home files are staged at `/Library/Application Support/snapdunk/<id>/userhome/<path in home>`, root-owned when exporting under sudo.
+- With deferral, the payload also has `deliver.sh` (0755) and `com.snapdunk.<id>.deliver.plist` (0644) in `/Library/Application Support/snapdunk/<id>/`.
+- Owner/group edits on user home items are dropped (the perms dialog says so); mode edits apply.
 
-**Generated preinstall** (only when there are user home files)
-- Aborts with exit 1 before any payload is laid down when:
-  - *Current user* is on and nobody is logged in, or
-  - the target isn't the boot volume.
-- Logs via `logger -t snapdunk`.
+**Generated preinstall**
+- Runs **iff Current user is on and deferral is off**. FUT doesn't change that.
+- If nobody is logged in (empty / `root` / `loginwindow` / `_mbsetupuser`), it logs via `logger -t snapdunk` and exits 1 before any payload is laid down.
+- It always aborts on a non-boot target volume.
 
 **Generated postinstall**
-- **Console user**: `scutil <<< "show State:/Users/ConsoleUser"`. Empty, `root`, `loginwindow` or `_mbsetupuser` means nobody is logged in.
-  - Never uses `$USER`, `whoami`, `$HOME` or `/dev/console`.
-  - One deliberate deviation from the one-liner in the spec: awk matches the **top-level** `Name` key exactly (`$1 == "Name"`) and takes the first match. The literal `/Name :/` also matches `kCGSSessionUserNameKey : <user>` inside `SessionInfo`. With fast user switching, that can name a *different*, background user while the login window is showing. A test covers this.
-- **Homes** come from `dscl . -read /Users/<u> NFSHomeDirectory`; the primary group from `id -gn`.
-- **Copying**: `ditto` into each home, then `chown -R -h user:group`.
-  - Missing intermediate folders are created with the staged folder's mode and owned by the user.
-  - Existing folders are never touched.
-  - The script refuses to write through symlinks.
-- **FEU**: users with UID ≥ 501, skipping `_*`, `Shared`, `Guest`, and accounts whose home is empty, `/var/empty`, `/dev/null` or `/Users/Shared`.
-- **FUT**: `/Library/User Template/Non_localized`, owned `root:wheel`. Falls back to `/System/Library/User Template` only if that's writable (pre-10.15).
+- **Console user**: `scutil <<< "show State:/Users/ConsoleUser"`, with awk matching the top-level `$1 == "Name"` and taking the first match. This is an approved deviation: `/Name :/` also matches `kCGSSessionUserNameKey` inside SessionInfo.
+- **Homes** come from `dscl . -read /Users/<u> NFSHomeDirectory`; the group from `id -gn`. Never `$USER`, `whoami`, `$HOME` or `/dev/console`.
+- **Copying**: `ditto`, then `chown -R -h user:group`. Missing intermediate folders are created with the staged mode and owned by the user; existing folders are untouched. The script refuses to write through symlinks.
+- **FEU**: UID ≥ 501, skipping `_*`, Shared and Guest, and accounts with no real home.
+- **FUT**: `/Library/User Template/Non_localized` (root:wheel). Falls back to `/System/...` only if writable.
+- **Deferral, user logged in**: delivers now, then removes `deliver.sh` and the plist (and boots out a daemon left by an earlier install). No daemon is left behind.
+- **Deferral, nobody logged in**: copies the plist to `/Library/LaunchDaemons/com.snapdunk.<id>.deliver.plist` (root:wheel 644), runs `launchctl bootstrap system`, logs "deferred to first login" and exits 0. The staged copy is kept.
 - **Failure semantics**:
-  - The script runs under `set -u` and counts every failed `mkdir`/`ditto`/`chown`, for any user and for FUT. "Nobody logged in" and "template folder missing" also count.
-  - It doesn't stop at the first failed user.
-  - It exits 1 at the end on any failure. An `EXIT` trap enforces this, so a user postinstall ending in `exit 0` can't hide the failure.
+  - `set -u`; every failed `mkdir`/`ditto`/`chown`, for any user and for FUT, is counted. So are "nobody logged in", "template folder missing" and "deferral could not be set up".
+  - The script carries on to the other users and exits 1 at the end.
+  - An `EXIT` trap fails the merged script even if the user's own postinstall ends with `exit 0` (approved). The user's script still runs.
+- **Merging**: the generated block runs first, between `# >>> snapdunk … >>>` / `# <<< … <<<` markers. Your own pre/postinstall follows, between `# >>> your postinstall` markers. Non-sh/bash scripts ship as `<name>-user` and are exec'd with the same arguments.
 - **Logging**: `logger -t snapdunk` and stdout (`/var/log/install.log`).
-- **Idempotent**: files are re-copied; folders are only created when missing.
-- **Merging with your scripts**: the generated block runs first, between `# >>> snapdunk: … >>>` / `# <<< … <<<` markers. Your own pre/postinstall follows between `# >>> your postinstall …` markers. Non-sh/bash scripts ship as `<name>-user` and are exec'd with the same arguments.
+
+**Why the daemon plist is staged, not installed straight to /Library/LaunchDaemons.** Your spec left this to me; the end state is the same either way. A plist in the payload's `/Library/LaunchDaemons` would load at the next boot even when the postinstall delivered immediately but failed afterwards. Staging it next to `deliver.sh` means it only lands in `/Library/LaunchDaemons` when the postinstall actually defers.
+
+**deliver.sh** runs as root, at load and every 15 s.
+- **No console user**: exits 0 quietly and logs "waiting for a user to log in" once per boot (`kern.boottime` stored in `.nouser`).
+- **Success**:
+  1. Copies into the user's home from `dscl` and chowns to user:primary group, without touching parent folders.
+  2. Writes the receipt `/Library/Application Support/snapdunk/<id>/delivered-<version>` (`user=`, `date=`, `version=`).
+  3. Deletes the LaunchDaemons plist, the staged plist, `.lasterr`/`.nouser`, `userhome/` and `deliver.sh`.
+  4. Runs `launchctl bootout system/com.snapdunk.<id>.deliver` as the **last** step.
+- **Failure**: keeps everything, writes no receipt, and exits 1, so launchd retries in 15 s. The same error is logged at most every 10 min (`.lasterr`).
+- Its output also goes to `/Library/Logs/snapdunk-<id>-deliver.log` (`StandardOutPath`/`StandardErrorPath` in the plist).
 
 **.dmg** keeps the `/Users/<name>/` paths. The summary says: "In Jamf, tick 'Fill existing users' / 'Fill user templates' on this package."
 
-**Summary screen.** The old `/Users` warning is replaced by a "User home files" block:
-- where the files go
-- in current-user mode, "Only installs if a user is logged in at install time." followed by "Tick 'New users' too to cover accounts created later." (the second sentence is shown only while *New users* is off)
-- "Package installs are not transactional: if user home delivery fails, the install is reported as failed to your MDM, but files already laid down by the package stay."
-- the DMG/Jamf note
+**Summary screen** ("User home files" block, replacing the old `/Users` warning). These lines are verbatim from the spec:
+- Current only: "N files → logged-in user. Install will FAIL if no user is logged in. Enable 'deliver to the first user who logs in' to defer instead."
+- Current + defer: "N files → logged-in user now, or the first user to log in (one-time, self-removing)"
+- FEU: "N files → all existing users"
+- " + new user template" is added when FUT is on.
+- Always: "pkg installs aren't transactional: a script failure is reported, but files already installed stay."
 
-**README**: new section "Files in user home folders".
+**README**: the "Files in user home folders" section covers each option, the failure rules, the deferral daemon (label, receipt, logs), and "Shared Macs: use Existing users + New users".
 
-### Not in this PR yet
+### Removing a saved project (separate commit)
 
-The spec #3 option "If no one is logged in, deliver to the first user who logs in" (a one-shot, self-removing LaunchDaemon) is waiting for the rest of the spec; the message was cut off.
+This didn't exist before.
+- **TUI**: in **Open saved project**, `d` (or Delete/Backspace) opens a confirmation showing the name, last modified date, size and path, with **Cancel** selected by default.
+  - Delete moves the project folder to the invoking user's Trash (`~/.Trash`; the `SUDO_USER`'s home under sudo, chowned back to them) as `snapdunk project <name>`. A timestamp is added if that name already exists.
+  - If the move fails, it asks "Permanently delete? y/N".
+  - It then shows "Moved 'x' to Trash", refreshes the list, and the key help shows `d delete`.
+  - The loaded project is refused.
+- **Headless**: `snapdunk project list` (name, modified, size, stage) and `snapdunk project rm <name> [--yes]`.
+  - Without `--yes` it prompts; a non-TTY without `--yes` errors out.
+  - With the same Trash fallback, permanent delete is only offered on a TTY.
+- **Safety**: the name must be a single path element that resolves to a direct child of the projects directory. Anything with `/`, `\` or `..` is rejected, as are symlinks and folders without `project.yaml`.
 
 ## Tests
 
 ```sh
-make test                                   # go vet + go test ./... (Linux or macOS)
-go test ./internal/build -run Golden -update   # regenerate goldens after an intended script change
-# optional: run the generated-script tests under bash 3.2 (what macOS ships), via Docker:
+make test                                       # go vet + go test ./... (Linux or macOS)
+go test ./internal/build -run Golden -update    # regenerate goldens after an intended script change
+# Optional: the generated-script tests under bash 3.2 (what macOS ships), via Docker:
 printf 'FROM bash:3.2\nRUN ln -s /usr/local/bin/bash /usr/bin/bash\nENTRYPOINT ["/usr/local/bin/bash"]\n' | docker build -q -t bash:3.2bin -
-printf '#!/bin/sh\nexec docker run --rm -i --user %s -v /tmp:/tmp -e SD_CONSOLE -e SD_USERS -e SD_HOMES -e SD_LOG bash:3.2bin "$@"\n' "$(id -u):$(id -g)" > /tmp/bash32 && chmod +x /tmp/bash32
-SNAPDUNK_TEST_BASH=/tmp/bash32 go test ./internal/build -count=1 -run 'Preinstall|Postinstall' -v
+printf '#!/bin/sh\nexec docker run --rm -i --user %s -v /tmp:/tmp -e SD_CONSOLE -e SD_USERS -e SD_HOMES -e SD_LOG -e SD_LOADED bash:3.2bin "$@"\n' "$(id -u):$(id -g)" > /tmp/bash32 && chmod +x /tmp/bash32
+SNAPDUNK_TEST_BASH=/tmp/bash32 go test ./internal/build -count=1 -run 'Preinstall|Postinstall|Deliver' -v
 # macOS:
 make smoke
-make trial-headless      # now also asserts userhome/Desktop/note.txt in the payload, no Users/trialuser, and pre/postinstall in Scripts
+make trial-headless
 ```
 
-New and changed tests:
+`make trial-headless` now asserts:
+- current-only: `userhome/Desktop/note.txt` is in the payload, there's no `Users/trialuser`, no `deliver.sh`, and Scripts has a preinstall and a postinstall
+- current+defer: `deliver.sh` and the plist are in the payload, and nothing is in `LaunchDaemons/`
 
-| Test | What it covers |
+| Area | Tests |
 |---|---|
-| `tree`: `TestUserHomeGrouping`, `TestUserHomeTrialBaseOnlyWhenGiven`, `TestRefreshHomesAfterManualAdd`, `TestEditReason`; `build`: `TestPermOnContextFolder` | grouping for the live and `--root` bases; why a node can't be edited; perms on a context folder reach the stage |
-| `build`: `TestRemapUserHome` | path remapping, owner dropped / mode kept, `/Users/Shared` untouched |
-| `TestUserHomeScriptGolden`, `TestConsoleUserScriptGolden` | goldens for FEU+FUT postinstall, current-user postinstall, current-user preinstall; `bash -n`; checks no `$USER`/`whoami`/`$HOME`/`/dev/console` |
-| `TestPreinstallGuard` | nobody / `loginwindow` / `root` / `_mbsetupuser` → exit 1 before your preinstall runs; logged-in user passes; non-boot volume aborts; FEU needs no console user |
-| `TestPostinstallConsoleUser` | file delivered into the home from `dscl`; created folder and file chowned `alice:staff`; home not re-owned; the `SessionInfo` user name is ignored |
-| `TestPostinstallNoUserFails` | no user → exit 1 even though your postinstall runs and ends with `exit 0` |
-| `TestPostinstallFEUPartialFailure` | one user's symlinked Desktop is refused, the other user is still filled, and the script exits 1; system accounts are skipped |
-| `TestPostinstallTemplateMissingFails` | FUT with no template folder → exit 1 (Linux only) |
-| `TestMergePostinstall`, `TestExportUserHome` | merge order and markers, pkg vs dmg stages, staged `~/Library` mode, preinstall present |
-| `TestUserHomeTargetsExclusive`, `tui`: `TestToggleHomeExclusive`, `TestSettingsSkipsHiddenHomeFields` | defaults; FEU vs current-user exclusivity; hidden fields skipped in navigation |
-| `project`: `TestRoundTrip` | `user_home` saved and loaded |
-| `cmd`: `TestParseUserHome` | `--user-home` parsing |
-
-The bash tests stub `scutil`, `dscl`, `id`, `ditto`, `chown`, `stat` and `logger` on the script's PATH and redirect the staging folder to a temp dir.
+| Goldens (`bash -n` + shellcheck-clean) | postinstall FEU+FUT, current-only, current+defer+FUT; preinstall current-only and current+defer; `deliver.sh`; the plist (`plutil -lint` when `plutil` exists, so on macOS CI) |
+| Preinstall (stubbed) | nobody/`loginwindow`/`root`/`_mbsetupuser` → exit 1 before your preinstall; current+FUT still guarded; logged-in passes; non-boot volume aborts; defer and FEU → exit 0 with nobody |
+| Postinstall (stubbed) | console user delivery and chown; SessionInfo user ignored; no user → exit 1 even if your script exits 0; FEU: one user's failure still fills the users before and after, then exits 1; FUT missing → exit 1; defer + logged in → files delivered, no daemon or plist or `deliver.sh` left; defer + nobody → plist in LaunchDaemons (644, root:wheel chown), bootstrap called, stage kept; broken deferral → exit 1 |
+| `deliver.sh` (stubbed) | no user → exit 0, files kept, "waiting" logged once; success → receipt written, plist/script/userhome removed, **bootout is the last call**; failure → non-zero, files kept, no receipt, same error not re-logged within 10 min but logged again after |
+| Export | pkg vs dmg stages; defer payload modes (0755/0644); current-only has no daemon files; nothing staged into `/Library/LaunchDaemons` |
+| Settings / save | defaults; exclusivity incl. defer; summary lines per mode; YAML keys; round-trip with defer; **old project** (no `user_home`, or partial keys) loads with current user on |
+| TUI | toggles (current↔existing, defer only with current); hidden fields skipped; delete dialog (Cancel default, Delete → Trash, open project refused) |
+| Project removal | move to an injectable Trash dir; second removal doesn't overwrite; traversal and symlink and non-project rejection; open project refused; failed move leaves the project intact; CLI: non-TTY without `--yes` errors, prompt y/N, `--yes`, `list` |
 
 ### Verified (Linux sandbox)
 
-- `go vet` and `go test ./...` pass.
-- `shellcheck -S warning` is clean on all three goldens.
-- All script tests pass under bash 5 **and GNU bash 3.2.57** (Docker `bash:3.2`).
+- `go vet` and `go test ./...` pass (7 packages).
+- shellcheck (`-S warning`) is clean on all 6 script goldens; the plist parses with Python's `plistlib`.
+- All generated-script tests pass under bash 5 **and GNU bash 3.2.57** (Docker `bash:3.2`).
 - TUI checked in tmux:
-  - the `~` group row
-  - `p` on a context folder
-  - the settings section, shown only with user home items, with exclusivity when toggling
+  - the `~` group row and the settings section, including the Defer row and toggling
   - the summary block
-- Headless `export` on a `--root` trial prints the user-home info lines and rejects `--user-home current,existing`. It stops at "requires macOS" as expected.
+  - the delete dialog: Cancel by default, Delete moves to Trash, and the list refreshes
+- `snapdunk project list` checked by hand.
 
 ### Unverified (needs a Mac)
 
-- `make trial-headless`: the new payload and `pkgutil --expand` Scripts checks. The Scripts check handles both a folder and a gzipped cpio archive.
-- Real `scutil` / `dscl` / `ditto` / `chown` behaviour, and `/Library/User Template/Non_localized` on current macOS (the path is from Apple's layout since 10.15; not checked on macOS 15/26).
-- Whether Jamf/Intune show the preinstall exit 1 as a failed install with the logged reason.
+- `make smoke` and `make trial-headless` (including the `pkgutil --expand` Scripts check, which handles both a folder and a gzipped cpio archive).
+- `plutil -lint` (runs in `go test` on macOS).
+- Real `scutil`/`dscl`/`ditto`/`chown`/`launchctl bootstrap|bootout` behaviour, and a daemon booting itself out as its last step.
+- `/Library/User Template/Non_localized` on current macOS.
+- Whether Jamf/Intune show the preinstall exit 1 as a failed install.
+- The `log show --predicate 'process == "logger"'` line in the README. `/var/log/install.log` and `/Library/Logs/snapdunk-<id>-deliver.log` are the reliable places.
 
 ## Manual test on a Mac (second user)
 
 ```sh
 make build
-# 1) Create a second user (System Settings → Users & Groups, or):
 sudo sysadminctl -addUser sdtest -fullName "SD Test" -password 'sdtest-Pass1'
-# 2) Capture a home file in the TUI:
-sudo ./bin/snapdunk                         # New snapshot → … → Ready
-mkdir -p ~/Desktop && echo hello > ~/Desktop/snapdunk-note.txt
-#    Enter → the note is under "👤 User home (~)" → n → User home files:
-#    tick "Existing users" + "New users" → Enter → Enter (export to ~/Desktop)
-# 3) Install and check both homes:
+
+# A) Existing + New users
+sudo ./bin/snapdunk            # New snapshot → … → Ready
+echo hello > ~/Desktop/snapdunk-note.txt
+#   Enter → note is under "👤 User home (~)" → n → untick Current user, tick Existing users + New users → export
 sudo installer -pkg ~/Desktop/<Name>-1.0.pkg -target /
-ls -l ~/Desktop/snapdunk-note.txt /Users/sdtest/Desktop/snapdunk-note.txt   # owned by you / by sdtest:staff
-ls -l "/Library/User Template/Non_localized/Desktop/"                       # template copy, root:wheel
-grep snapdunk /var/log/install.log | tail
-# 4) FUT: create a new user and check it got the file:
-sudo sysadminctl -addUser sdnew -fullName "SD New" -password 'sdnew-Pass1'
-#    log in as sdnew once (creates the home from the template), then:
+ls -l ~/Desktop/snapdunk-note.txt /Users/sdtest/Desktop/snapdunk-note.txt   # owned by you / sdtest:staff
+ls -l "/Library/User Template/Non_localized/Desktop/"                        # root:wheel
+sudo sysadminctl -addUser sdnew -fullName "SD New" -password 'sdnew-Pass1'   # log in as sdnew once, then:
 ls -l /Users/sdnew/Desktop/snapdunk-note.txt
-# 5) Current-user mode: re-export with only "Current logged-in user only" ticked, then
-sudo installer -pkg ~/Desktop/<Name>-1.0.pkg -target /    # logged in → only your home gets it
-#    At the login window (or over SSH with nobody logged in), the same install must FAIL in the preinstall:
-#    "no user is logged in … aborting install" in /var/log/install.log, and nothing is installed.
+
+# B) Current user only (default), defer OFF
+#   Export again with only "Current logged-in user only".
+#   Logged in: installs into your home only.
+#   At the login window (nobody logged in; install via MDM or `ssh … sudo installer …`): the install must FAIL,
+#   with "no user is logged in … aborting install" in /var/log/install.log, and nothing laid down.
+
+# C) Current user + defer ON
+#   Export with "└ Defer" ticked; install at the login window (as in B):
+sudo launchctl print system/com.snapdunk.<id>.deliver | head      # loaded
+ls "/Library/Application Support/snapdunk/<id>/"                  # deliver.sh, userhome/, plist
+#   Log in as sdtest → within ~15 s:
+ls -l /Users/sdtest/Desktop/snapdunk-note.txt                     # sdtest:staff
+cat "/Library/Application Support/snapdunk/<id>/delivered-1.0"   # user=sdtest, date=…
+ls /Library/LaunchDaemons/com.snapdunk.<id>.deliver.plist         # gone
+sudo launchctl print system/com.snapdunk.<id>.deliver             # "Could not find service"
+cat /Library/Logs/snapdunk-<id>-deliver.log
+#   Installing the defer package while logged in: delivered right away, and no daemon/plist/deliver.sh remains.
+
+# D) Delete a project: snapdunk → Open saved project → d → Delete → it's in ~/.Trash.
+
 # Clean up
 sudo sysadminctl -deleteUser sdtest; sudo sysadminctl -deleteUser sdnew
+sudo rm -rf "/Library/Application Support/snapdunk" "/Library/User Template/Non_localized/Desktop/snapdunk-note.txt"
 ```
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
