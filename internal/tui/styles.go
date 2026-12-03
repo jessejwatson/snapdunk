@@ -12,6 +12,7 @@ var (
 
 	headerStyle = lipgloss.NewStyle().Bold(true).Foreground(colText).Background(colAccent).Padding(0, 1)
 	headerInfo  = lipgloss.NewStyle().Foreground(colText).Background(lipgloss.Color("#5A3FC0")).Padding(0, 1)
+	headerFill  = lipgloss.NewStyle().Background(lipgloss.Color("#5A3FC0"))
 	footerStyle = lipgloss.NewStyle().Foreground(colDim).Padding(0, 1)
 	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
 	dimStyle    = lipgloss.NewStyle().Foreground(colDim)

@@ -7,15 +7,26 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/OWNER/snapdunk/internal/config"
 	"github.com/OWNER/snapdunk/internal/tui"
 	"github.com/OWNER/snapdunk/internal/version"
 )
 
+// multiFlag collects a repeatable string flag.
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
 func main() {
+	var roots multiFlag
 	showVersion := flag.Bool("version", false, "print version and exit")
+	flag.Var(&roots, "root", "scan this directory instead of the configured roots (repeatable); no sudo needed")
+	flag.Usage = usage
 	flag.Parse()
 
 	if *showVersion {
@@ -23,9 +34,34 @@ func main() {
 		return
 	}
 
-	p := tea.NewProgram(tui.New(), tea.WithAltScreen())
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "snapdunk: warning:", err)
+	}
+
+	opts := tui.Options{Config: cfg}
+	if len(roots) > 0 {
+		opts.Roots = roots
+		opts.RootOverride = true
+	} else {
+		opts.Roots = config.ExpandAll(cfg.Roots)
+	}
+
+	p := tea.NewProgram(tui.New(opts), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "snapdunk:", err)
 		os.Exit(1)
 	}
+}
+
+func usage() {
+	fmt.Fprintf(os.Stderr, `snapdunk — snapshot an install and package it as .pkg/.dmg
+
+Usage:
+  snapdunk [--root DIR]...      open the full-screen TUI
+  snapdunk --version
+
+Flags:
+`)
+	flag.PrintDefaults()
 }
