@@ -2,11 +2,15 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/OWNER/snapdunk/internal/build"
+	"github.com/OWNER/snapdunk/internal/config"
 	"github.com/OWNER/snapdunk/internal/snapshot"
 )
 
@@ -25,6 +29,8 @@ func (m Model) keyName(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.name.Blur()
+		m.pkg = build.DefaultSettings(v, config.DesktopDir())
+		m.pkg.ScriptsDir = filepath.Join(os.TempDir(), fmt.Sprintf("snapdunk-%d", os.Getpid()), "scripts")
 		m.scr = scrMode
 		m.menu = int(m.mode)
 		return m, nil

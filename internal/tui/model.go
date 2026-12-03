@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/OWNER/snapdunk/internal/build"
 	"github.com/OWNER/snapdunk/internal/config"
 	"github.com/OWNER/snapdunk/internal/snapshot"
 	"github.com/OWNER/snapdunk/internal/version"
@@ -36,6 +37,8 @@ const (
 	scrReady
 	scrDiff
 	scrPerms
+	scrSettings
+	scrSummary
 )
 
 // Model is the root Bubble Tea model.
@@ -58,6 +61,8 @@ type Model struct {
 	changes []snapshot.Change
 	tv      treeState
 	perm    permState
+	set     settingsState
+	pkg     build.Settings
 
 	flash string // one-line status message
 	err   error
@@ -99,6 +104,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case scanDoneMsg:
 		return m.onScanDone(msg)
+	case editorDoneMsg:
+		if msg.err != nil {
+			m.set.err = "editor: " + msg.err.Error()
+		} else {
+			m.flash = "Saved " + msg.name
+		}
+		return m, m.set.focusInput()
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
 			m.scan.stop()
@@ -131,6 +143,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.keyDiff(msg)
 	case scrPerms:
 		return m.keyPerms(msg)
+	case scrSettings:
+		return m.keySettings(msg)
+	case scrSummary:
+		return m.keySummary(msg)
 	}
 	return m, nil
 }
@@ -143,6 +159,10 @@ func (m Model) updateInputs(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.name, cmd = m.name.Update(msg)
 	case m.scr == scrDiff && m.tv.input != inputNone:
 		m.tv.ti, cmd = m.tv.ti.Update(msg)
+	case m.scr == scrSettings && m.set.focus < len(m.set.inputs):
+		m.set.inputs[m.set.focus], cmd = m.set.inputs[m.set.focus].Update(msg)
+	case m.scr == scrPerms:
+		m.perm.owner, cmd = m.perm.owner.Update(msg)
 	}
 	return m, cmd
 }
@@ -165,6 +185,10 @@ func (m Model) View() string {
 		return m.viewDiff()
 	case scrPerms:
 		return m.viewPerms()
+	case scrSettings:
+		return m.viewSettings()
+	case scrSummary:
+		return m.viewSummary()
 	}
 	return ""
 }
