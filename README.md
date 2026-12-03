@@ -51,7 +51,7 @@ make trial-install
 
 # 2) headless checks (macOS): fixture export, and the trial flow without the TUI
 make smoke
-make trial-headless                  # scan → simulated install → scan → export → verify payload
+make trial-headless                  # scan → simulated install → scan → export → verify payload, user home staging and scripts
 make trial-headless NO_INFOPLIST=1   # same, with a malformed app (exports with a warning)
 
 # 3) real run against the live system
@@ -65,7 +65,7 @@ sudo ./bin/snapdunk
 ```
 snapdunk [--root DIR]...                              open the TUI
 snapdunk snapshot --root DIR --out before.json.gz     baseline snapshot, no TUI
-snapdunk export --root DIR [--baseline before.json.gz] [flags]
+snapdunk export --root DIR [--baseline before.json.gz] [--user-home current,new] [flags]
                                                       package the changes (or, without
                                                       --baseline, everything) — see -h
 snapdunk --version
@@ -76,10 +76,10 @@ snapdunk --version
 | Welcome | ↑/↓ move, Enter select: **New snapshot** / **Build from a .app** / **Open saved project** |
 | Mode | New files only, or New & modified (size/mtime/inode). `c` adds SHA-256 checksums |
 | Ready | Install your software, then press Enter for the second snapshot. Your progress is saved, so you can quit and reboot here |
-| Tree | ↑↓/jk move · ←→/hl fold · Space include/exclude (cascades) · `/` filter · `s` selected only · `a` add a path · `p` permissions · `E`/`C` expand/collapse all · `w` save · `n` package settings |
-| Permissions | owner, group, octal mode or rwx toggles, apply to enclosed items, strip `com.apple.quarantine`. Changes apply to the **staged copy only**, never to the live system |
-| Settings | name, identifier (default `com.snapdunk.<name>`), version, signing identity (blank = unsigned), output folder (default `~/Desktop`), format pkg / dmg / both, scripts-only package. Enter on Preinstall/Postinstall opens `$EDITOR` |
-| Summary | file count, size and warnings (e.g. files under `/Users`). Enter exports |
+| Tree | ↑↓/jk move · ←→/hl fold · Space include/exclude (cascades) · `/` filter · `s` selected only · `a` add a path · `p` permissions · `E`/`C` expand/collapse all · `w` save · `n` package settings. Files under `/Users/<name>/` are grouped under **👤 User home (~)** at the top |
+| Permissions | owner, group, octal mode or rwx toggles, apply to enclosed items, strip `com.apple.quarantine`. Changes apply to the **staged copy only**, never to the live system. Works on any included folder, including parent folders that existed before. For user home items, owner/group are ignored (each copy belongs to its target user) |
+| Settings | name, identifier (default `com.snapdunk.<name>`), version, signing identity (blank = unsigned), output folder (default `~/Desktop`), format pkg / dmg / both, scripts-only package, **User home files** targets (only shown when there are any). Enter on Preinstall/Postinstall opens `$EDITOR` |
+| Summary | file count, size, where user home files go, and warnings. Enter exports |
 
 Badges: `NEW`, `MOD`, `DEL` (deletions are shown for information only and are never packaged) and `ADD` (added by hand). Common noise starts unticked: `com.apple.*` preference churn, `.DS_Store` and crash reports.
 
@@ -129,9 +129,42 @@ A reboot between the two snapshots is fine: choose **Open saved project**.
 
 **App bundles are packaged whole.** If anything inside a `.app` is selected, the whole bundle is copied from disk, because a partial bundle is invalid. Permission edits inside the bundle still apply. Only bundles with `Contents/Info.plist` go into the component plist; a malformed "app" is packaged as plain files, with a warning.
 
+Files in user home folders are handled differently; see the next section.
+
 Every command and its full output go to **`<output folder>/snapdunk-build.log`**. When an export fails, the TUI shows that path along with the full, wrapped error.
 
 Notarisation is out of scope for now.
+
+### Files in user home folders
+
+A path in `/Users/<name>/` belongs to whoever captured it, so packaging it at that literal path would be wrong on every other Mac. snapdunk groups these items under **👤 User home (~)** in the tree. With `--root`, `<root>/Users/<name>/` counts too. `/Users/Shared` is not a home and keeps its absolute path.
+
+In **Package settings → User home files**, pick where the files go when the `.pkg` installs:
+
+| Option | Default | What it does |
+|---|---|---|
+| Current logged-in user only | on | The user logged in at install time. If nobody is logged in (login window, Setup Assistant/enrollment), **the install fails** before anything is copied |
+| Existing users | off | Every local account with UID ≥ 501 and a real home (Composer's "Fill existing users"). Can't be combined with *Current logged-in user only* |
+| New users | off | `/Library/User Template/Non_localized`, so accounts created later get the files (Composer's "Fill user template"). Combines with either option above |
+
+Headless: `snapdunk export --user-home current,new` (values `current`, `existing`, `new`, `none`; default `current`).
+
+How the `.pkg` does it:
+1. The files are installed to `/Library/Application Support/snapdunk/<identifier>/userhome/<path inside the home>`. This staged copy is kept after install, so a reinstall or a manual rerun can fill users again. (`REMOVE_STAGE=1` in the generated script removes it.)
+2. A generated **preinstall** aborts the install (exit 1) when *Current logged-in user only* is on and nobody is logged in, or when the target isn't the boot volume.
+3. A generated **postinstall** copies the files into each target home with `ditto`, then `chown -R`s them to that user and their primary group (`id -gn`).
+   - The scripts run as root under MDM, so they never use `$USER`, `whoami` or `$HOME`. The console user comes from `scutil` (`State:/Users/ConsoleUser`); `root`, `loginwindow` and `_mbsetupuser` count as nobody. Each home comes from `dscl … NFSHomeDirectory`.
+   - Missing intermediate folders are created and owned by the user. Existing folders, and their ownership, are never changed. The script refuses to write through symlinks.
+   - Owner/group edits on user home items are ignored; mode edits apply.
+   - Everything is logged to `/var/log/install.log` (lines start with `snapdunk:`) and, via `logger -t snapdunk`, to the system log.
+   - It is idempotent: files are copied again on reinstall.
+4. Your own preinstall/postinstall (Settings) runs **after** the generated block, in the same script, between `# >>> your postinstall` / `# <<< your postinstall <<<` markers. Scripts in another language (zsh, python…) ship next to it as `postinstall-user` and are run from it.
+
+**Failures.** Any failed `mkdir`, `ditto` or `chown`, for any user or the template, is logged. The script keeps going for the other users and then exits non-zero, even if your own postinstall ends with `exit 0`. Your MDM then reports the install as failed.
+
+> **Package installs are not transactional.** When the postinstall fails, the files the package already laid down (including the staged copy and any homes that were filled) stay in place.
+
+**DMG.** The `.dmg` keeps the `/Users/<name>/…` paths. In Jamf, tick *Fill existing users* / *Fill user templates* on the package.
 
 ## Development
 
