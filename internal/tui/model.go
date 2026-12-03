@@ -63,6 +63,7 @@ type Model struct {
 	perm    permState
 	set     settingsState
 	pkg     build.Settings
+	ex      exportState
 
 	flash string // one-line status message
 	err   error
@@ -95,7 +96,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.help.Width = msg.Width
 		return m, nil
+	case exportDoneMsg:
+		return m.onExportDone(msg)
 	case spinner.TickMsg:
+		if m.scr == scrSummary && m.ex.running {
+			var cmd tea.Cmd
+			m.ex.spin, cmd = m.ex.spin.Update(msg)
+			return m, cmd
+		}
 		if m.scr == scrScanning {
 			var cmd tea.Cmd
 			m.scan, cmd = m.scan.update(msg)
@@ -114,6 +122,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
 			m.scan.stop()
+			if m.ex.cancel != nil {
+				m.ex.cancel()
+			}
 			return m, tea.Quit
 		}
 		m.flash = ""
