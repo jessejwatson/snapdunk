@@ -2,12 +2,12 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -28,9 +28,13 @@ type Options struct {
 type screen int
 
 const (
-	scrWelcome screen = iota
+	scrRootWarn screen = iota
+	scrWelcome
+	scrName
+	scrMode
 	scrScanning
-	scrScanned
+	scrReady
+	scrDiff
 )
 
 // Model is the root Bubble Tea model.
@@ -39,14 +43,40 @@ type Model struct {
 	width, height int
 	help          help.Model
 	scr           screen
-	scan          scanner
-	snap          *snapshot.Snapshot
-	err           error
+
+	menu int // cursor on list screens
+
+	name     textinput.Model
+	mode     snapshot.Mode
+	checksum bool
+
+	scan    scanner
+	phase   int // 1 = baseline, 2 = after install
+	before  *snapshot.Snapshot
+	after   *snapshot.Snapshot
+	changes []snapshot.Change
+
+	flash string // one-line status message
+	err   error
 }
 
 // New returns the initial model.
 func New(opts Options) Model {
-	return Model{opts: opts, help: help.New()}
+	ti := textinput.New()
+	ti.Placeholder = "MyApp"
+	ti.CharLimit = 64
+	m := Model{
+		opts:     opts,
+		help:     help.New(),
+		scr:      scrWelcome,
+		name:     ti,
+		mode:     snapshot.NewAndModified,
+		checksum: opts.Config.Checksum,
+	}
+	if !opts.RootOverride && !config.IsRoot() {
+		m.scr = scrRootWarn
+	}
+	return m
 }
 
 func (m Model) Init() tea.Cmd { return nil }
@@ -65,51 +95,68 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case scanDoneMsg:
-		m.snap, m.err = msg.snap, msg.err
-		m.scr = scrScanned
-		return m, nil
+		return m.onScanDone(msg)
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
 			m.scan.stop()
 			return m, tea.Quit
 		}
-		switch m.scr {
-		case scrWelcome, scrScanned:
-			switch msg.String() {
-			case "q":
-				return m, tea.Quit
-			case "enter":
-				m.scan = newScanner("Taking snapshot…")
-				m.scr = scrScanning
-				return m, m.scan.start(m.opts.Roots, m.opts.Config, false)
-			}
-		case scrScanning:
-			if msg.String() == "esc" {
-				m.scan.stop()
-			}
+		m.flash = ""
+		return m.handleKey(msg)
+	}
+	return m.updateInputs(msg)
+}
+
+func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch m.scr {
+	case scrRootWarn:
+		return m.keyRootWarn(msg)
+	case scrWelcome:
+		return m.keyWelcome(msg)
+	case scrName:
+		return m.keyName(msg)
+	case scrMode:
+		return m.keyMode(msg)
+	case scrScanning:
+		if msg.String() == "esc" {
+			m.scan.stop()
 		}
+		return m, nil
+	case scrReady:
+		return m.keyReady(msg)
+	case scrDiff:
+		return m.keyDiff(msg)
 	}
 	return m, nil
 }
 
+// updateInputs forwards non-key messages (cursor blink etc.) to focused inputs.
+func (m Model) updateInputs(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	if m.scr == scrName {
+		m.name, cmd = m.name.Update(msg)
+	}
+	return m, cmd
+}
+
 func (m Model) View() string {
 	switch m.scr {
+	case scrRootWarn:
+		return m.viewRootWarn()
+	case scrWelcome:
+		return m.viewWelcome()
+	case scrName:
+		return m.viewName()
+	case scrMode:
+		return m.viewMode()
 	case scrScanning:
 		return m.frame("Scanning", m.scan.view(), simpleKeys("esc", "cancel"))
-	case scrScanned:
-		var b strings.Builder
-		if m.err != nil {
-			b.WriteString(errStyle.Render("Scan failed: " + m.err.Error()))
-		} else {
-			fmt.Fprintf(&b, "%s %d entries across %d roots",
-				okStyle.Render("✓"), len(m.snap.Entries), len(m.snap.Roots))
-		}
-		return m.frame("Snapshot", b.String(), simpleKeys("enter", "rescan", "q", "quit"))
+	case scrReady:
+		return m.viewReady()
+	case scrDiff:
+		return m.viewDiff()
 	}
-	body := boxStyle.Render(titleStyle.Render("Welcome to snapdunk") + "\n\n" +
-		dimStyle.Render("Snapshot → curate → export .pkg / .dmg") + "\n\n" +
-		"Roots: " + strings.Join(m.opts.Roots, ", "))
-	return m.frame("Welcome", body, simpleKeys("enter", "snapshot", "q", "quit"))
+	return ""
 }
 
 // helpKeys adapts a flat binding list to help.KeyMap.
@@ -127,6 +174,9 @@ func simpleKeys(pairs ...string) helpKeys {
 	return out
 }
 
+// bodyHeight is the number of lines available between header and footer.
+func (m Model) bodyHeight() int { return max(m.height-4, 5) }
+
 // frame wraps body with the coloured header and the key-help footer, padding
 // the body so the footer sits on the last line of the terminal.
 func (m Model) frame(title, body string, km help.KeyMap) string {
@@ -141,11 +191,44 @@ func (m Model) frame(title, body string, km help.KeyMap) string {
 	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
 	header := left + headerFill.Render(strings.Repeat(" ", max(gap, 0))) + right
 
-	footer := footerStyle.Render(m.help.View(km))
-	body = lipgloss.NewStyle().Padding(1, 2).Render(body)
+	foot := m.help.View(km)
+	if m.flash != "" {
+		foot = warnStyle.Render(m.flash) + "  " + foot
+	}
+	footer := footerStyle.Render(foot)
+	body = lipgloss.NewStyle().Padding(1, 2, 0, 2).Render(body)
 	bodyH := m.height - lipgloss.Height(header) - lipgloss.Height(footer)
 	if h := lipgloss.Height(body); bodyH > h {
 		body += strings.Repeat("\n", bodyH-h)
 	}
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
+}
+
+// menuView renders a vertical list with a highlighted cursor row.
+func menuView(items []string, cur int) string {
+	var b strings.Builder
+	for i, it := range items {
+		if i == cur {
+			b.WriteString(cursorStyle.Render(" ▸ " + it + " "))
+		} else {
+			b.WriteString("   " + it)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// moveCursor applies up/down keys to a cursor within [0,n).
+func moveCursor(k string, cur, n int) int {
+	switch k {
+	case "up", "k":
+		if cur > 0 {
+			cur--
+		}
+	case "down", "j":
+		if cur < n-1 {
+			cur++
+		}
+	}
+	return cur
 }
