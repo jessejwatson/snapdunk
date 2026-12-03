@@ -9,8 +9,11 @@
 # as failed; files already copied stay (installs are not transactional).
 snapdunk_userhome() {
 	local PATH=/usr/bin:/bin:/usr/sbin:/sbin
+	local BASE='/Library/Application Support/snapdunk/com.x.demo'
 	local SRC='/Library/Application Support/snapdunk/com.x.demo/userhome'
-	local FEU=1 FUT=1 CONSOLE=0
+	local FEU=1 FUT=1 CONSOLE=0 DEFER=0
+	local LABEL='com.snapdunk.com.x.demo.deliver'
+	local DAEMON="/Library/LaunchDaemons/$LABEL.plist"
 	# Set to 1 to delete the staged copy after copying. Kept by default: it
 	# stays available for a reinstall or a manual rerun.
 	local REMOVE_STAGE=0
@@ -19,7 +22,7 @@ snapdunk_userhome() {
 		'f|Desktop/it'\''s a note.txt'
 		'f|Library/Preferences/com.vendor.plist'
 	)
-	local errors=0
+	local errors=0 deferred=0
 
 	sd_log() { logger -t snapdunk "$*" 2>/dev/null; echo "snapdunk: $*"; }
 	sd_console_user() {
@@ -31,15 +34,6 @@ snapdunk_userhome() {
 		esac
 		echo "$u"
 	}
-	if [ "${3:-/}" != "/" ]; then
-		sd_log "user home files can only be installed on the boot volume (target is ${3})"
-		return 1
-	fi
-	if [ ! -d "$SRC" ]; then
-		sd_log "staged user files missing at $SRC"
-		return 1
-	fi
-
 	# sd_ensure_dirs HOME RELDIR OWNER GROUP: create missing folders of RELDIR
 	# inside HOME, owned by OWNER:GROUP with the staged folder's mode.
 	# Existing folders are left exactly as they are. Refuses symlinked
@@ -115,6 +109,35 @@ snapdunk_userhome() {
 		fi
 		sd_copy_into "$home" "$user" "$group"
 	}
+	# sd_remove_daemon: stop and delete the deferred-delivery daemon (from
+	# this or an earlier install of the package).
+	sd_remove_daemon() {
+		launchctl bootout "system/$LABEL" 2>/dev/null
+		rm -f "$DAEMON" "$BASE/deliver.sh" "$BASE/$LABEL.plist"
+	}
+
+	# sd_defer: nobody is logged in; deliver.sh will copy the files for the
+	# first user who logs in, then remove itself.
+	sd_defer() {
+		launchctl bootout "system/$LABEL" 2>/dev/null
+		if [ -f "$BASE/deliver.sh" ] && [ -f "$BASE/$LABEL.plist" ] &&
+			cp "$BASE/$LABEL.plist" "$DAEMON" && chown root:wheel "$DAEMON" && chmod 644 "$DAEMON" &&
+			launchctl bootstrap system "$DAEMON"; then
+			sd_log "no user is logged in; deferred to first login ($LABEL)"
+			return 0
+		fi
+		sd_log "could not set up deferred delivery ($DAEMON)"
+		return 1
+	}
+
+	if [ "${3:-/}" != "/" ]; then
+		sd_log "user home files can only be installed on the boot volume (target is ${3})"
+		return 1
+	fi
+	if [ ! -d "$SRC" ]; then
+		sd_log "staged user files missing at $SRC"
+		return 1
+	fi
 
 	local user uid home
 	if [ "$FEU" = 1 ]; then
@@ -129,6 +152,10 @@ snapdunk_userhome() {
 	elif [ "$CONSOLE" = 1 ]; then
 		if user=$(sd_console_user); then
 			sd_copy_for_user "$user"
+			[ "$DEFER" = 1 ] && sd_remove_daemon
+		elif [ "$DEFER" = 1 ]; then
+			sd_defer || errors=$((errors + 1))
+			deferred=1
 		else
 			sd_log "no user is logged in; user home files were NOT installed"
 			errors=$((errors + 1))
@@ -150,7 +177,7 @@ snapdunk_userhome() {
 		fi
 	fi
 
-	if [ "$REMOVE_STAGE" = 1 ] && [ "$errors" -eq 0 ]; then
+	if [ "$REMOVE_STAGE" = 1 ] && [ "$errors" -eq 0 ] && [ "$deferred" = 0 ]; then
 		rm -rf "$SRC"
 	fi
 	if [ "$errors" -ne 0 ]; then
@@ -163,7 +190,7 @@ sd_userhome_failed=0
 set -u
 snapdunk_userhome ${1+"$@"} || sd_userhome_failed=1
 set +u
-unset -f snapdunk_userhome sd_log sd_console_user sd_ensure_dirs sd_copy_into sd_copy_for_user
+unset -f snapdunk_userhome sd_log sd_console_user sd_ensure_dirs sd_copy_into sd_copy_for_user sd_remove_daemon sd_defer
 # <<< snapdunk: user home files <<<
 trap '[ "${sd_userhome_failed:-0}" = 0 ] || exit 1' EXIT
 exit 0

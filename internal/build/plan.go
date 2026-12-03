@@ -241,16 +241,9 @@ func Summarize(p Plan, s Settings, isRoot bool) Summary {
 		t := s.HomeTargets()
 		files := fmt.Sprintf("%d file(s) in user home folders", sum.UserHomeFiles)
 		if s.Format.WantsPKG() {
-			sum.Info = append(sum.Info, fmt.Sprintf("%s → %s (.pkg postinstall)", files, t.Label()))
+			sum.Info = append(sum.Info, t.SummaryLine(sum.UserHomeFiles))
 			if !t.Existing && !t.Console && !t.Template {
 				*w = append(*w, "No user home target is selected: user files will be installed to the staging folder only.")
-			}
-			if t.Console {
-				note := ConsoleUserNote
-				if !t.Template {
-					note += ConsoleUserHint
-				}
-				sum.Info = append(sum.Info, note)
 			}
 			sum.Info = append(sum.Info, NotTransactionalNote)
 		}

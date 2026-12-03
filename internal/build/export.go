@@ -174,10 +174,17 @@ func (x Exporter) Export(ctx context.Context, p Plan, s Settings) (res Result, e
 		if stage, err = stageInto("root", pkgPlan); err != nil {
 			return res, err
 		}
+		if userHome && s.HomeTargets().Deferred() {
+			if err := writeDeliveryFiles(stage, s, userItems); err != nil {
+				return res, err
+			}
+			x.log("Added deferred delivery: %s and %s", DeliverScriptPath(s.Identifier), DeliverPlistPayloadPath(s.Identifier))
+		}
 		if userHome && x.IsRoot {
 			// The staging copy lives in /Library: keep it root-owned so no
-			// local user can alter what gets copied into other homes.
-			if err := chownTree(StagePath(stage, UserHomeStage(s.Identifier)), 0, 0); err != nil {
+			// local user can alter what gets copied into other homes (or
+			// what the delivery daemon runs as root).
+			if err := chownTree(StagePath(stage, UserHomeBase(s.Identifier)), 0, 0); err != nil {
 				return res, err
 			}
 		}
@@ -202,6 +209,31 @@ func (x Exporter) Export(ctx context.Context, p Plan, s Settings) (res Result, e
 		res.Outputs = append(res.Outputs, dmgOut)
 	}
 	return res, nil
+}
+
+// writeDeliveryFiles adds deliver.sh (0755) and the daemon plist (0644)
+// to the package stage for deferred delivery.
+func writeDeliveryFiles(stage string, s Settings, items []UserItem) error {
+	files := []struct {
+		path, body string
+		mode       os.FileMode
+	}{
+		{DeliverScriptPath(s.Identifier), DeliverScript(s.Identifier, s.Version, items), 0o755},
+		{DeliverPlistPayloadPath(s.Identifier), DeliverPlist(s.Identifier), 0o644},
+	}
+	for _, f := range files {
+		p := StagePath(stage, f.path)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, []byte(f.body), f.mode); err != nil {
+			return err
+		}
+		if err := os.Chmod(p, f.mode); err != nil { // umask
+			return err
+		}
+	}
+	return nil
 }
 
 // chownTree sets uid:gid on root and everything below it (without

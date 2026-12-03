@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/jessejwatson/snapdunk/internal/snapshot"
 	"github.com/jessejwatson/snapdunk/internal/tree"
 )
@@ -132,7 +134,7 @@ func TestUserHomeScriptGolden(t *testing.T) {
 	checkGolden(t, "userhome-postinstall.golden", got)
 	for _, w := range []string{
 		"local SRC='/Library/Application Support/snapdunk/com.x.demo/userhome'",
-		"local FEU=1 FUT=1 CONSOLE=0",
+		"local FEU=1 FUT=1 CONSOLE=0 DEFER=0",
 		`'f|Desktop/it'\''s a note.txt'`,
 		"'d|Desktop'",
 		"logger -t snapdunk",
@@ -157,29 +159,70 @@ func TestUserHomeScriptGolden(t *testing.T) {
 }
 
 func TestConsoleUserScriptGolden(t *testing.T) {
-	post, _ := MergePostinstall(UserHomeScript("com.x.demo", DefaultUserHomeTargets, goldenItems), "")
-	checkGolden(t, "userhome-postinstall-console.golden", post)
-	pre, _ := MergeScript("preinstall", UserHomeGuard(DefaultUserHomeTargets), "")
-	checkGolden(t, "userhome-preinstall-console.golden", pre)
-	for _, w := range []string{
-		"local FEU=0 FUT=0 CONSOLE=1",
-		`scutil <<< "show State:/Users/ConsoleUser"`,
-		`"" | root | loginwindow | _mbsetupuser) return 1`,
-		"dscl . -read \"/Users/$user\" NFSHomeDirectory",
-		"id -gn \"$user\"",
-	} {
-		if !strings.Contains(post, w) {
-			t.Errorf("postinstall missing %q", w)
+	for _, c := range []struct {
+		name string
+		t    UserHomeTargets
+	}{{"console", current}, {"console-defer", UserHomeTargets{Console: true, Defer: true, Template: true}}} {
+		post, _ := MergePostinstall(UserHomeScript("com.x.demo", c.t, goldenItems), "")
+		checkGolden(t, "userhome-postinstall-"+c.name+".golden", post)
+		pre, _ := MergeScript("preinstall", UserHomeGuard(c.t), "")
+		checkGolden(t, "userhome-preinstall-"+c.name+".golden", pre)
+		for _, w := range []string{
+			`scutil <<< "show State:/Users/ConsoleUser"`,
+			`"" | root | loginwindow | _mbsetupuser) return 1`,
+			"dscl . -read \"/Users/$user\" NFSHomeDirectory",
+			"id -gn \"$user\"",
+		} {
+			if !strings.Contains(post, w) {
+				t.Errorf("%s postinstall missing %q", c.name, w)
+			}
 		}
 	}
-	if !strings.Contains(pre, "local CONSOLE=1") || !strings.Contains(pre, "exit 1") {
-		t.Errorf("preinstall guard incomplete:\n%s", pre)
+	post, _ := MergePostinstall(UserHomeScript("com.x.demo", current, goldenItems), "")
+	if !strings.Contains(post, "local FEU=0 FUT=0 CONSOLE=1 DEFER=0") {
+		t.Error("current-only flags")
+	}
+	pre, _ := MergeScript("preinstall", UserHomeGuard(current), "")
+	if !strings.Contains(pre, "local REQUIRE_USER=1") {
+		t.Error("guard must require a user in current-only mode")
+	}
+	for _, tg := range []UserHomeTargets{{Console: true, Defer: true}, {Existing: true}, {Template: true}} {
+		if g := UserHomeGuard(tg); !strings.Contains(g, "local REQUIRE_USER=0") {
+			t.Errorf("%+v: guard must not require a user", tg)
+		}
+	}
+	if g := UserHomeGuard(UserHomeTargets{Console: true, Template: true}); !strings.Contains(g, "local REQUIRE_USER=1") {
+		t.Error("FUT does not stand in for the current user: the guard must still run")
+	}
+}
+
+func TestDeliverGolden(t *testing.T) {
+	sh := DeliverScript("com.x.demo", "1.2", goldenItems)
+	checkGolden(t, "userhome-deliver.sh.golden", sh)
+	plist := DeliverPlist("com.x.demo")
+	golden := filepath.Join("testdata", "userhome-deliver.plist.golden")
+	if *update {
+		os.WriteFile(golden, []byte(plist), 0o644)
+	}
+	if want, _ := os.ReadFile(golden); string(want) != plist {
+		t.Errorf("plist differs from %s", golden)
+	}
+	for _, w := range []string{"<string>com.snapdunk.com.x.demo.deliver</string>", "<key>RunAtLoad</key>\n\t<true/>",
+		"<integer>15</integer>", "<string>/Library/Application Support/snapdunk/com.x.demo/deliver.sh</string>"} {
+		if !strings.Contains(plist, w) {
+			t.Errorf("plist missing %q", w)
+		}
+	}
+	if plutil, err := exec.LookPath("plutil"); err == nil {
+		if out, err := exec.Command(plutil, "-lint", golden).CombinedOutput(); err != nil {
+			t.Errorf("plutil -lint: %v\n%s", err, out)
+		}
 	}
 }
 
 func TestMergePostinstall(t *testing.T) {
 	gen := UserHomeScript("a.b", UserHomeTargets{Console: true}, []UserItem{{Rel: "x"}})
-	if !strings.Contains(gen, "local FEU=0 FUT=0 CONSOLE=1") {
+	if !strings.Contains(gen, "local FEU=0 FUT=0 CONSOLE=1 DEFER=0") {
 		t.Error("targets not rendered")
 	}
 
@@ -218,19 +261,58 @@ func TestMergePostinstall(t *testing.T) {
 
 func TestUserHomeTargetsExclusive(t *testing.T) {
 	s := DefaultSettings("X", "/o")
-	if d := s.HomeTargets(); !d.Console || d.Existing || d.Template {
+	if d := s.HomeTargets(); !d.Console || d.Existing || d.Template || d.Defer {
 		t.Fatalf("default must be current user only, got %+v", d)
 	}
 	s.UserHome = &UserHomeTargets{Existing: true, Console: true}
 	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), `either "Existing users" or "Current logged-in user only"`) {
 		t.Errorf("FEU + console accepted: %v", err)
 	}
-	s.UserHome = &UserHomeTargets{Console: true, Template: true}
+	s.UserHome = &UserHomeTargets{Existing: true, Defer: true}
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "only works with") {
+		t.Errorf("deferral without current user accepted: %v", err)
+	}
+	s.UserHome = &UserHomeTargets{Console: true, Template: true, Defer: true}
 	if err := s.Validate(); err != nil {
 		t.Error(err)
 	}
-	if l := s.HomeTargets().Label(); l != "the user logged in at install time + new users (user template)" {
-		t.Errorf("label %q", l)
+}
+
+func TestSummaryLines(t *testing.T) {
+	for tg, want := range map[UserHomeTargets]string{
+		{Console: true}:                              "3 files → logged-in user. Install will FAIL if no user is logged in. Enable 'deliver to the first user who logs in' to defer instead.",
+		{Console: true, Template: true}:              "3 files → logged-in user + new user template. Install will FAIL if no user is logged in. Enable 'deliver to the first user who logs in' to defer instead.",
+		{Console: true, Defer: true}:                 "3 files → logged-in user now, or the first user to log in (one-time, self-removing)",
+		{Console: true, Defer: true, Template: true}: "3 files → logged-in user now, or the first user to log in (one-time, self-removing) + new user template",
+		{Existing: true}:                             "3 files → all existing users",
+		{Existing: true, Template: true}:             "3 files → all existing users + new user template",
+		{Template: true}:                             "3 files → new user template",
+	} {
+		if got := tg.SummaryLine(3); got != want {
+			t.Errorf("%+v:\n got %q\nwant %q", tg, got, want)
+		}
+	}
+	if got := (UserHomeTargets{Existing: true}).SummaryLine(1); got != "1 file → all existing users" {
+		t.Errorf("singular: %q", got)
+	}
+}
+
+func TestUserHomeTargetsYAML(t *testing.T) {
+	var s struct {
+		U *UserHomeTargets `yaml:"user_home"`
+	}
+	// Keys missing from an older save get the defaults (current user on).
+	if err := yaml.Unmarshal([]byte("user_home:\n  newUsers: true\n"), &s); err != nil {
+		t.Fatal(err)
+	}
+	if *s.U != (UserHomeTargets{Console: true, Template: true}) {
+		t.Errorf("partial = %+v", *s.U)
+	}
+	b, _ := yaml.Marshal(UserHomeTargets{Console: true, Defer: true})
+	for _, k := range []string{"currentUser: true", "existingUsers: false", "newUsers: false", "deferToFirstLogin: true"} {
+		if !strings.Contains(string(b), k) {
+			t.Errorf("yaml missing %q:\n%s", k, b)
+		}
 	}
 }
 
@@ -266,9 +348,8 @@ func TestExportUserHome(t *testing.T) {
 	}
 	plan := PlanFromTree(root)
 	sum := Summarize(plan, s, false)
-	if len(sum.Info) != 4 || !strings.Contains(sum.Info[0], "2 file(s) in user home folders → the user logged in at install time") ||
-		sum.Info[1] != ConsoleUserNote+ConsoleUserHint || sum.Info[2] != NotTransactionalNote ||
-		!strings.Contains(sum.Info[3], "Fill existing users") {
+	if len(sum.Info) != 3 || !strings.HasPrefix(sum.Info[0], "2 files → logged-in user. Install will FAIL") ||
+		sum.Info[1] != NotTransactionalNote || !strings.Contains(sum.Info[2], "Fill existing users") {
 		t.Errorf("summary info = %q", sum.Info)
 	}
 	res, err := Exporter{Runner: fr, GOOS: "darwin", KeepStage: true}.Export(context.Background(), plan, s)
@@ -296,9 +377,47 @@ func TestExportUserHome(t *testing.T) {
 		t.Errorf("postinstall wrong:\n%s", postinstall)
 	}
 	bashSyntax(t, "postinstall", postinstall)
-	if !strings.Contains(preinstall, userGuardBegin) || !strings.Contains(preinstall, "local CONSOLE=1") {
+	if !strings.Contains(preinstall, userGuardBegin) || !strings.Contains(preinstall, "local REQUIRE_USER=1") {
 		t.Errorf("preinstall guard missing:\n%s", preinstall)
 	}
 	bashSyntax(t, "preinstall", preinstall)
 	_ = fs.ModePerm
+}
+
+func TestExportDeferPayload(t *testing.T) {
+	for _, deferOn := range []bool{false, true} {
+		_, root := homeFixture(t)
+		s := DefaultSettings("Trial", t.TempDir())
+		s.UserHome = &UserHomeTargets{Console: true, Defer: deferOn}
+		fr := &fakeRunner{}
+		var pkgRoot string
+		fr.onRun = func(name string, args []string) (string, error) {
+			for i, a := range args {
+				if name == "pkgbuild" && a == "--root" {
+					pkgRoot = args[i+1]
+				}
+			}
+			return "", nil
+		}
+		res, err := Exporter{Runner: fr, GOOS: "darwin", KeepStage: true}.Export(context.Background(), PlanFromTree(root), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for path, mode := range map[string]os.FileMode{
+			DeliverScriptPath(s.Identifier):       0o755,
+			DeliverPlistPayloadPath(s.Identifier): 0o644,
+		} {
+			fi, err := os.Stat(StagePath(pkgRoot, path))
+			switch {
+			case !deferOn && err == nil:
+				t.Errorf("current-only payload must not contain %s", path)
+			case deferOn && (err != nil || fi.Mode().Perm() != mode):
+				t.Errorf("defer payload: %s: %v %v (want %o)", path, fi, err, mode)
+			}
+		}
+		if _, err := os.Stat(StagePath(pkgRoot, DeliverPlistPath(s.Identifier))); err == nil {
+			t.Error("the payload must never install into /Library/LaunchDaemons directly")
+		}
+		os.RemoveAll(res.StageDir)
+	}
 }

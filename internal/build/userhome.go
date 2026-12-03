@@ -1,40 +1,50 @@
 package build
 
 import (
+	"encoding/xml"
 	"fmt"
 	"path"
 	"regexp"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // UserHomeTargets selects where files captured in a user's home folder go
 // when a .pkg is installed (Composer's FEU/FUT, plus "current user only").
+// Saved in project.yaml under package.user_home.
 type UserHomeTargets struct {
-	Existing bool `yaml:"existing"` // FEU: every local user, UID >= 501
-	Template bool `yaml:"template"` // FUT: /Library/User Template/Non_localized
-	Console  bool `yaml:"console"`  // only the user logged in at install time (excludes Existing)
+	Console  bool `yaml:"currentUser"`       // the user logged in at install time (excludes Existing)
+	Existing bool `yaml:"existingUsers"`     // FEU: every local user, UID >= 501
+	Template bool `yaml:"newUsers"`          // FUT: /Library/User Template/Non_localized
+	Defer    bool `yaml:"deferToFirstLogin"` // with Console: nobody logged in → deliver at first login
 }
 
 // DefaultUserHomeTargets is "current logged-in user only".
 var DefaultUserHomeTargets = UserHomeTargets{Console: true}
+
+// UnmarshalYAML fills keys missing from a saved project with the defaults.
+func (t *UserHomeTargets) UnmarshalYAML(n *yaml.Node) error {
+	type plain UserHomeTargets
+	v := plain(DefaultUserHomeTargets)
+	if err := n.Decode(&v); err != nil {
+		return err
+	}
+	*t = UserHomeTargets(v)
+	return nil
+}
 
 // Option labels, shared by the settings screen and the summary.
 const (
 	LabelConsole  = "Current logged-in user only"
 	LabelExisting = "Existing users"
 	LabelTemplate = "New users"
-)
-
-// ConsoleUserNote is shown on the summary in current-user mode;
-// ConsoleUserHint follows it unless "New users" is already ticked.
-const (
-	ConsoleUserNote = "Only installs if a user is logged in at install time."
-	ConsoleUserHint = " Tick '" + LabelTemplate + "' too to cover accounts created later."
+	LabelDefer    = "If no one is logged in, deliver to the first user who logs in"
 )
 
 // NotTransactionalNote is shown on the summary whenever the .pkg delivers
 // user-home files.
-const NotTransactionalNote = "Package installs are not transactional: if user home delivery fails, the install is reported as failed to your MDM, but files already laid down by the package stay."
+const NotTransactionalNote = "pkg installs aren't transactional: a script failure is reported, but files already installed stay."
 
 // HomeTargets returns the configured targets (the default when unset).
 func (s Settings) HomeTargets() UserHomeTargets {
@@ -49,26 +59,60 @@ func (t UserHomeTargets) Validate() error {
 	if t.Existing && t.Console {
 		return fmt.Errorf("user home files: choose either %q or %q, not both", LabelExisting, LabelConsole)
 	}
+	if t.Defer && !t.Console {
+		return fmt.Errorf("user home files: %q only works with %q", LabelDefer, LabelConsole)
+	}
 	return nil
 }
 
-// Label describes the targets for the summary, e.g.
-// "the user logged in at install time + new users (user template)".
+// Deferred reports whether the deferred-delivery LaunchDaemon is used.
+func (t UserHomeTargets) Deferred() bool { return t.Console && t.Defer }
+
+// GuardNeeded reports whether the preinstall must refuse to install when
+// nobody is logged in.
+func (t UserHomeTargets) GuardNeeded() bool { return t.Console && !t.Defer }
+
+// Label describes the targets in a few words, e.g. for logs.
 func (t UserHomeTargets) Label() string {
 	var parts []string
 	switch {
 	case t.Existing:
 		parts = append(parts, "all existing users")
+	case t.Deferred():
+		parts = append(parts, "logged-in user now, or the first user to log in")
 	case t.Console:
-		parts = append(parts, "the user logged in at install time")
+		parts = append(parts, "logged-in user")
 	}
 	if t.Template {
-		parts = append(parts, "new users (user template)")
+		parts = append(parts, "new user template")
 	}
 	if len(parts) == 0 {
 		return "nobody (no target selected; files are only staged)"
 	}
 	return strings.Join(parts, " + ")
+}
+
+// SummaryLine is the summary-screen line for n user-home files.
+func (t UserHomeTargets) SummaryLine(n int) string {
+	files := fmt.Sprintf("%d file", n)
+	if n != 1 {
+		files += "s"
+	}
+	fut := ""
+	if t.Template {
+		fut = " + new user template"
+	}
+	switch {
+	case t.Existing:
+		return files + " → all existing users" + fut
+	case t.Deferred():
+		return files + " → logged-in user now, or the first user to log in (one-time, self-removing)" + fut
+	case t.Console:
+		return files + " → logged-in user" + fut + ". Install will FAIL if no user is logged in. Enable 'deliver to the first user who logs in' to defer instead."
+	case t.Template:
+		return files + " → new user template"
+	}
+	return files + " → nobody (no target selected; files are only staged)"
 }
 
 // UserHomeStage is where a package stages user-home files before the
@@ -137,11 +181,39 @@ const (
 	userGuardEnd   = "# <<< snapdunk: user home pre-flight check <<<"
 )
 
+// UserHomeBase is the package's folder in /Library/Application Support.
+func UserHomeBase(identifier string) string {
+	return "/Library/Application Support/snapdunk/" + identifier
+}
+
+// DeliverLabel is the launchd label of the deferred-delivery daemon.
+func DeliverLabel(identifier string) string { return "com.snapdunk." + identifier + ".deliver" }
+
+// DeliverScriptPath is where deliver.sh is installed.
+func DeliverScriptPath(identifier string) string { return UserHomeBase(identifier) + "/deliver.sh" }
+
+// DeliverPlistPayloadPath is where the package installs the daemon's plist.
+// The postinstall copies it to /Library/LaunchDaemons only when it defers,
+// so a package that delivered immediately never leaves a daemon behind.
+func DeliverPlistPayloadPath(identifier string) string {
+	return UserHomeBase(identifier) + "/" + DeliverLabel(identifier) + ".plist"
+}
+
+// DeliverPlistPath is the daemon's plist once deferral is set up.
+func DeliverPlistPath(identifier string) string {
+	return "/Library/LaunchDaemons/" + DeliverLabel(identifier) + ".plist"
+}
+
+// DeliverLogPath is the daemon's stdout/stderr log.
+func DeliverLogPath(identifier string) string {
+	return "/Library/Logs/snapdunk-" + identifier + "-deliver.log"
+}
+
 // consoleUserFunc prints the user logged in at the console, or fails when
 // nobody is (login window, Setup Assistant, root). It never trusts $USER,
-// whoami or $HOME: under MDM the scripts run as root. The scutil query is
-// Apple's recommended one; matching the top-level "Name" key exactly (and
-// taking the first match) keeps SessionInfo entries such as
+// whoami or $HOME: the scripts run as root. The scutil query is Apple's
+// recommended one; matching the top-level "Name" key exactly (and taking
+// the first match) keeps SessionInfo entries such as
 // kCGSSessionUserNameKey, which can name a fast-user-switched user, out.
 const consoleUserFunc = `	sd_console_user() {
 		local u
@@ -157,111 +229,9 @@ const consoleUserFunc = `	sd_console_user() {
 const logFunc = `	sd_log() { logger -t snapdunk "$*" 2>/dev/null; echo "snapdunk: $*"; }
 `
 
-// UserHomeGuard renders the preinstall block for the targets, or "" when
-// none is needed. It aborts the install (exit 1) before any payload is
-// laid down when the package targets a non-boot volume, or, in
-// current-user mode, when nobody is logged in.
-func UserHomeGuard(t UserHomeTargets) string {
-	r := strings.NewReplacer(
-		"@@BEGIN@@", userGuardBegin,
-		"@@END@@", userGuardEnd,
-		"@@CONSOLE@@", fmt.Sprint(b2i(t.Console)),
-		"@@LOG@@\n", logFunc,
-		"@@CONSOLEUSER@@\n", consoleUserFunc,
-	)
-	return r.Replace(userGuardTemplate)
-}
-
-const userGuardTemplate = `@@BEGIN@@
-# Fails the install before anything is copied when the user home files
-# could not be delivered. Logs go to /var/log/install.log and to the system
-# log under the tag "snapdunk".
-snapdunk_userhome_guard() {
-	local PATH=/usr/bin:/bin:/usr/sbin:/sbin
-	local CONSOLE=@@CONSOLE@@ user
-@@LOG@@
-@@CONSOLEUSER@@
-	if [ "${3:-/}" != "/" ]; then
-		sd_log "user home files can only be installed on the boot volume (target is ${3}); aborting install"
-		return 1
-	fi
-	if [ "$CONSOLE" = 1 ]; then
-		if ! user=$(sd_console_user); then
-			sd_log "no user is logged in, and this package installs files into the logged-in user's home; aborting install"
-			return 1
-		fi
-		sd_log "installing user home files for $user"
-	fi
-	return 0
-}
-if ! snapdunk_userhome_guard ${1+"$@"}; then
-	exit 1
-fi
-unset -f snapdunk_userhome_guard sd_log sd_console_user
-@@END@@
-`
-
-// UserHomeScript renders the postinstall block that copies the staged
-// user-home files into the target homes. It is idempotent: files are
-// re-copied, folders are only created when missing, and existing folders
-// (and their ownership) are never modified. Every failure (any user, any
-// target) is logged and counted; the block sets sd_userhome_failed=1 and
-// MergeScript makes the whole script exit non-zero.
-func UserHomeScript(identifier string, t UserHomeTargets, items []UserItem) string {
-	var list strings.Builder
-	for _, it := range items {
-		kind := "f"
-		if it.Dir {
-			kind = "d"
-		}
-		fmt.Fprintf(&list, "\t\t%s\n", shQuote(kind+"|"+it.Rel))
-	}
-	r := strings.NewReplacer(
-		"@@BEGIN@@", userHomeBegin,
-		"@@END@@", userHomeEnd,
-		"@@SRC@@", shQuote(UserHomeStage(identifier)),
-		"@@FEU@@", fmt.Sprint(b2i(t.Existing)),
-		"@@FUT@@", fmt.Sprint(b2i(t.Template)),
-		"@@CONSOLE@@", fmt.Sprint(b2i(t.Console)),
-		"@@ITEMS@@\n", list.String(),
-		"@@LOG@@\n", logFunc,
-		"@@CONSOLEUSER@@\n", consoleUserFunc,
-	)
-	return r.Replace(userHomeTemplate)
-}
-
-const userHomeTemplate = `@@BEGIN@@
-# Copies files captured in a user's home folder (staged by this package at
-# the SRC path below) into real users' homes: the user logged in at install
-# time, every existing user (Composer's "Fill existing users") and/or the
-# new-user template ("Fill user template"). Logs go to the installer log
-# (/var/log/install.log) and to the system log under the tag "snapdunk".
-# Any failure makes this script exit non-zero, so the install is reported
-# as failed; files already copied stay (installs are not transactional).
-snapdunk_userhome() {
-	local PATH=/usr/bin:/bin:/usr/sbin:/sbin
-	local SRC=@@SRC@@
-	local FEU=@@FEU@@ FUT=@@FUT@@ CONSOLE=@@CONSOLE@@
-	# Set to 1 to delete the staged copy after copying. Kept by default: it
-	# stays available for a reinstall or a manual rerun.
-	local REMOVE_STAGE=0
-	local ITEMS=(
-@@ITEMS@@
-	)
-	local errors=0
-
-@@LOG@@
-@@CONSOLEUSER@@
-	if [ "${3:-/}" != "/" ]; then
-		sd_log "user home files can only be installed on the boot volume (target is ${3})"
-		return 1
-	fi
-	if [ ! -d "$SRC" ]; then
-		sd_log "staged user files missing at $SRC"
-		return 1
-	fi
-
-	# sd_ensure_dirs HOME RELDIR OWNER GROUP: create missing folders of RELDIR
+// copyFuncs copy ITEMS from SRC into a home, counting failures in the
+// caller's "errors" variable and reporting through sd_log.
+const copyFuncs = `	# sd_ensure_dirs HOME RELDIR OWNER GROUP: create missing folders of RELDIR
 	# inside HOME, owned by OWNER:GROUP with the staged folder's mode.
 	# Existing folders are left exactly as they are. Refuses symlinked
 	# components so a user can't redirect root's writes elsewhere.
@@ -336,6 +306,141 @@ snapdunk_userhome() {
 		fi
 		sd_copy_into "$home" "$user" "$group"
 	}
+`
+
+func itemList(items []UserItem) string {
+	var list strings.Builder
+	for _, it := range items {
+		kind := "f"
+		if it.Dir {
+			kind = "d"
+		}
+		fmt.Fprintf(&list, "\t\t%s\n", shQuote(kind+"|"+it.Rel))
+	}
+	return list.String()
+}
+
+func render(tmpl, identifier string, t UserHomeTargets, extra ...string) string {
+	pairs := []string{
+		"@@BASE@@", shQuote(UserHomeBase(identifier)),
+		"@@SRC@@", shQuote(UserHomeStage(identifier)),
+		"@@LABEL@@", shQuote(DeliverLabel(identifier)),
+		"@@FEU@@", fmt.Sprint(b2i(t.Existing)),
+		"@@FUT@@", fmt.Sprint(b2i(t.Template)),
+		"@@CONSOLE@@", fmt.Sprint(b2i(t.Console)),
+		"@@DEFER@@", fmt.Sprint(b2i(t.Deferred())),
+		"@@REQUIRE_USER@@", fmt.Sprint(b2i(t.GuardNeeded())),
+		"@@LOG@@\n", logFunc,
+		"@@CONSOLEUSER@@\n", consoleUserFunc,
+		"@@COPY@@\n", copyFuncs,
+	}
+	return strings.NewReplacer(append(pairs, extra...)...).Replace(tmpl)
+}
+
+// UserHomeGuard renders the preinstall block. It aborts the install
+// (exit 1) before any payload is laid down when the package targets a
+// non-boot volume, or when "current user" is on without deferral and
+// nobody is logged in.
+func UserHomeGuard(t UserHomeTargets) string {
+	return render(userGuardTemplate, "", t, "@@BEGIN@@", userGuardBegin, "@@END@@", userGuardEnd)
+}
+
+const userGuardTemplate = `@@BEGIN@@
+# Fails the install before anything is copied when the user home files
+# could not be delivered. Logs go to /var/log/install.log and to the system
+# log under the tag "snapdunk".
+snapdunk_userhome_guard() {
+	local PATH=/usr/bin:/bin:/usr/sbin:/sbin
+	local REQUIRE_USER=@@REQUIRE_USER@@ user
+@@LOG@@
+@@CONSOLEUSER@@
+	if [ "${3:-/}" != "/" ]; then
+		sd_log "user home files can only be installed on the boot volume (target is ${3}); aborting install"
+		return 1
+	fi
+	if [ "$REQUIRE_USER" = 1 ]; then
+		if ! user=$(sd_console_user); then
+			sd_log "no user is logged in, and this package installs files into the logged-in user's home; aborting install"
+			return 1
+		fi
+		sd_log "installing user home files for $user"
+	fi
+	return 0
+}
+if ! snapdunk_userhome_guard ${1+"$@"}; then
+	exit 1
+fi
+unset -f snapdunk_userhome_guard sd_log sd_console_user
+@@END@@
+`
+
+// UserHomeScript renders the postinstall block that copies the staged
+// user-home files into the target homes. It is idempotent: files are
+// re-copied, folders are only created when missing, and existing folders
+// (and their ownership) are never modified. Every failure (any user, any
+// target) is logged and counted; the block sets sd_userhome_failed=1 and
+// MergeScript makes the whole script exit non-zero. With deferral and
+// nobody logged in, it installs and starts the one-shot delivery daemon.
+func UserHomeScript(identifier string, t UserHomeTargets, items []UserItem) string {
+	return render(userHomeTemplate, identifier, t,
+		"@@BEGIN@@", userHomeBegin, "@@END@@", userHomeEnd, "@@ITEMS@@\n", itemList(items))
+}
+
+const userHomeTemplate = `@@BEGIN@@
+# Copies files captured in a user's home folder (staged by this package at
+# the SRC path below) into real users' homes: the user logged in at install
+# time, every existing user (Composer's "Fill existing users") and/or the
+# new-user template ("Fill user template"). Logs go to the installer log
+# (/var/log/install.log) and to the system log under the tag "snapdunk".
+# Any failure makes this script exit non-zero, so the install is reported
+# as failed; files already copied stay (installs are not transactional).
+snapdunk_userhome() {
+	local PATH=/usr/bin:/bin:/usr/sbin:/sbin
+	local BASE=@@BASE@@
+	local SRC=@@SRC@@
+	local FEU=@@FEU@@ FUT=@@FUT@@ CONSOLE=@@CONSOLE@@ DEFER=@@DEFER@@
+	local LABEL=@@LABEL@@
+	local DAEMON="/Library/LaunchDaemons/$LABEL.plist"
+	# Set to 1 to delete the staged copy after copying. Kept by default: it
+	# stays available for a reinstall or a manual rerun.
+	local REMOVE_STAGE=0
+	local ITEMS=(
+@@ITEMS@@
+	)
+	local errors=0 deferred=0
+
+@@LOG@@
+@@CONSOLEUSER@@
+@@COPY@@
+	# sd_remove_daemon: stop and delete the deferred-delivery daemon (from
+	# this or an earlier install of the package).
+	sd_remove_daemon() {
+		launchctl bootout "system/$LABEL" 2>/dev/null
+		rm -f "$DAEMON" "$BASE/deliver.sh" "$BASE/$LABEL.plist"
+	}
+
+	# sd_defer: nobody is logged in; deliver.sh will copy the files for the
+	# first user who logs in, then remove itself.
+	sd_defer() {
+		launchctl bootout "system/$LABEL" 2>/dev/null
+		if [ -f "$BASE/deliver.sh" ] && [ -f "$BASE/$LABEL.plist" ] &&
+			cp "$BASE/$LABEL.plist" "$DAEMON" && chown root:wheel "$DAEMON" && chmod 644 "$DAEMON" &&
+			launchctl bootstrap system "$DAEMON"; then
+			sd_log "no user is logged in; deferred to first login ($LABEL)"
+			return 0
+		fi
+		sd_log "could not set up deferred delivery ($DAEMON)"
+		return 1
+	}
+
+	if [ "${3:-/}" != "/" ]; then
+		sd_log "user home files can only be installed on the boot volume (target is ${3})"
+		return 1
+	fi
+	if [ ! -d "$SRC" ]; then
+		sd_log "staged user files missing at $SRC"
+		return 1
+	fi
 
 	local user uid home
 	if [ "$FEU" = 1 ]; then
@@ -350,6 +455,10 @@ snapdunk_userhome() {
 	elif [ "$CONSOLE" = 1 ]; then
 		if user=$(sd_console_user); then
 			sd_copy_for_user "$user"
+			[ "$DEFER" = 1 ] && sd_remove_daemon
+		elif [ "$DEFER" = 1 ]; then
+			sd_defer || errors=$((errors + 1))
+			deferred=1
 		else
 			sd_log "no user is logged in; user home files were NOT installed"
 			errors=$((errors + 1))
@@ -371,7 +480,7 @@ snapdunk_userhome() {
 		fi
 	fi
 
-	if [ "$REMOVE_STAGE" = 1 ] && [ "$errors" -eq 0 ]; then
+	if [ "$REMOVE_STAGE" = 1 ] && [ "$errors" -eq 0 ] && [ "$deferred" = 0 ]; then
 		rm -rf "$SRC"
 	fi
 	if [ "$errors" -ne 0 ]; then
@@ -384,9 +493,120 @@ sd_userhome_failed=0
 set -u
 snapdunk_userhome ${1+"$@"} || sd_userhome_failed=1
 set +u
-unset -f snapdunk_userhome sd_log sd_console_user sd_ensure_dirs sd_copy_into sd_copy_for_user
+unset -f snapdunk_userhome sd_log sd_console_user sd_ensure_dirs sd_copy_into sd_copy_for_user sd_remove_daemon sd_defer
 @@END@@
 `
+
+// DeliverScript renders deliver.sh, run as root by the deferred-delivery
+// daemon every 15 seconds until it succeeds once.
+func DeliverScript(identifier, version string, items []UserItem) string {
+	return render(deliverTemplate, identifier, DefaultUserHomeTargets,
+		"@@VERSION@@", shQuote(version), "@@ITEMS@@\n", itemList(items))
+}
+
+const deliverTemplate = `#!/bin/bash
+# Generated by snapdunk; do not edit. Run as root by launchd every 15 s
+# (label below) after the package was installed while nobody was logged
+# in. Copies the staged user home files into the first user who logs in,
+# writes a receipt, then removes itself: the daemon plist, this script and
+# the staged files. On failure everything stays and it retries.
+set -u
+snapdunk_deliver() {
+	local PATH=/usr/bin:/bin:/usr/sbin:/sbin
+	local BASE=@@BASE@@
+	local SRC=@@SRC@@
+	local LABEL=@@LABEL@@ VERSION=@@VERSION@@
+	local DAEMON="/Library/LaunchDaemons/$LABEL.plist"
+	local ITEMS=(
+@@ITEMS@@
+	)
+	local errors=0 msgs="" user boot
+
+	# Messages are collected and logged once at the end (see sd_fail).
+	sd_log() { msgs="${msgs}${msgs:+; }$*"; }
+	sd_say() { logger -t snapdunk "$*" 2>/dev/null; echo "snapdunk: $*"; }
+
+	# sd_fail MESSAGE: log a failure, but the same one at most every 10 min.
+	sd_fail() {
+		local now last=0 lastmsg=""
+		now=$(date +%s)
+		{ IFS= read -r last; IFS= read -r lastmsg; } 2>/dev/null < "$BASE/.lasterr"
+		case "$last" in "" | *[!0-9]*) last=0 ;; esac
+		if [ "$lastmsg" != "$*" ] || [ $((now - last)) -ge 600 ]; then
+			sd_say "$*"
+			printf '%s\n%s\n' "$now" "$*" > "$BASE/.lasterr"
+		fi
+	}
+
+@@CONSOLEUSER@@
+@@COPY@@
+	if ! user=$(sd_console_user); then
+		# Nobody logged in yet: wait quietly, and say so once per boot.
+		boot=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\).*/\1/p')
+		if [ "$(cat "$BASE/.nouser" 2>/dev/null)" != "$boot" ]; then
+			sd_say "$LABEL: waiting for a user to log in"
+			echo "$boot" > "$BASE/.nouser"
+		fi
+		return 0
+	fi
+
+	if [ -d "$SRC" ]; then
+		sd_copy_for_user "$user"
+	else
+		sd_log "staged files missing at $SRC"
+		errors=$((errors + 1))
+	fi
+	if [ "$errors" -eq 0 ] &&
+		! printf 'user=%s\ndate=%s\nversion=%s\n' "$user" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$VERSION" > "$BASE/delivered-$VERSION"; then
+		sd_log "cannot write the receipt $BASE/delivered-$VERSION"
+		errors=$((errors + 1))
+	fi
+	if [ "$errors" -ne 0 ]; then
+		sd_fail "$LABEL: delivery to $user failed, retrying: $msgs"
+		return 1
+	fi
+
+	sd_say "$LABEL: delivered to $user ($msgs); removing the deferred delivery"
+	rm -f "$DAEMON" "$BASE/.lasterr" "$BASE/.nouser" "$BASE/$LABEL.plist"
+	rm -rf "$SRC"
+	rm -f "$BASE/deliver.sh"
+	# Last: this stops the job, and with it this script.
+	launchctl bootout "system/$LABEL"
+	return 0
+}
+snapdunk_deliver
+`
+
+// DeliverPlist renders the deferred-delivery LaunchDaemon plist.
+func DeliverPlist(identifier string) string {
+	x := func(s string) string {
+		var b strings.Builder
+		xml.EscapeText(&b, []byte(s))
+		return b.String()
+	}
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>` + x(DeliverLabel(identifier)) + `</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>` + x(DeliverScriptPath(identifier)) + `</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>15</integer>
+	<key>StandardOutPath</key>
+	<string>` + x(DeliverLogPath(identifier)) + `</string>
+	<key>StandardErrorPath</key>
+	<string>` + x(DeliverLogPath(identifier)) + `</string>
+</dict>
+</plist>
+`
+}
 
 var shebangSh = regexp.MustCompile(`^#!\s*(/bin/(ba)?sh|/usr/bin/env\s+(ba)?sh)\b`)
 
