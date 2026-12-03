@@ -32,14 +32,14 @@ trial: build trial-reset
 	./$(BINARY) --root $(TRIAL)
 
 trial-reset:
-	rm -rf $(TRIAL) && mkdir -p $(TRIAL)/Applications $(TRIAL)/Library/Preferences
+	rm -rf $(TRIAL) && mkdir -p $(TRIAL)/Applications $(TRIAL)/Library/Preferences $(TRIAL)/Users/trialuser
 	echo "pre-existing" > $(TRIAL)/Library/Preferences/com.vendor.old.plist
 
 ## trial-install: simulate installing software into the trial folder.
 ## NO_INFOPLIST=1 installs a malformed app (no Info.plist) to exercise the
 ## invalid-bundle path.
 trial-install:
-	mkdir -p "$(TRIAL)/Applications/Trial.app/Contents/MacOS" $(TRIAL)/Library/LaunchDaemons
+	mkdir -p "$(TRIAL)/Applications/Trial.app/Contents/MacOS" $(TRIAL)/Library/LaunchDaemons $(TRIAL)/Users/trialuser/Desktop
 	printf '#!/bin/sh\necho trial\n' > "$(TRIAL)/Applications/Trial.app/Contents/MacOS/Trial"
 	chmod 755 "$(TRIAL)/Applications/Trial.app/Contents/MacOS/Trial"
 	if [ -z "$(NO_INFOPLIST)" ]; then printf '%s\n' \
@@ -54,6 +54,7 @@ trial-install:
 	  '<key>CFBundleVersion</key><string>1</string>' \
 	  '</dict></plist>' > "$(TRIAL)/Applications/Trial.app/Contents/Info.plist"; fi
 	echo "<plist/>" > $(TRIAL)/Library/LaunchDaemons/com.vendor.trial.plist
+	echo "trial note" > $(TRIAL)/Users/trialuser/Desktop/note.txt
 	echo "changed" >> $(TRIAL)/Library/Preferences/com.vendor.old.plist
 	echo "churn" > $(TRIAL)/Library/Preferences/com.apple.noise.plist
 	touch $(TRIAL)/Applications/.DS_Store
@@ -73,6 +74,17 @@ trial-headless: build trial-reset
 	grep -q 'LaunchDaemons/com.vendor.trial.plist' $(TRIAL_OUT)/payload.txt
 	grep -q 'Preferences/com.vendor.old.plist' $(TRIAL_OUT)/payload.txt
 	! grep -q 'com.apple.noise.plist' $(TRIAL_OUT)/payload.txt
+	# User home files: staged for the postinstall, never at /Users/<name> in the pkg.
+	grep -q 'Library/Application Support/snapdunk/com.snapdunk.trialheadless/userhome/Desktop/note.txt' $(TRIAL_OUT)/payload.txt
+	! grep -q 'Users/trialuser' $(TRIAL_OUT)/payload.txt
+	pkgutil --expand $(TRIAL_OUT)/TrialHeadless-0.0.1.pkg $(TRIAL_OUT)/expanded
+	# Scripts is a folder or a gzipped cpio archive depending on the macOS version.
+	set -e; for s in $(TRIAL_OUT)/expanded/*.pkg/Scripts; do \
+	  if [ -d "$$s" ]; then ls "$$s"; else gzip -dc "$$s" | cpio -it 2>/dev/null; fi; \
+	done > $(TRIAL_OUT)/scripts.txt
+	grep -qx '\(\./\)\{0,1\}postinstall' $(TRIAL_OUT)/scripts.txt
+	grep -qx '\(\./\)\{0,1\}preinstall' $(TRIAL_OUT)/scripts.txt
+	# The .dmg keeps /Users paths (for Jamf FEU/FUT).
 	hdiutil imageinfo $(TRIAL_OUT)/TrialHeadless-0.0.1.dmg > /dev/null
 	@echo "trial-headless OK: $(TRIAL_OUT)"
 
