@@ -8,3 +8,5 @@ coverage.out
 # local agent/HQ files — never commit
 /.claude/
 /.jsmhq-role.md
+.jsmhq/
+.env
