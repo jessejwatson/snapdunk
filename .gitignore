@@ -1,6 +1,10 @@
+# build output
 /bin/
 /dist/
+*.pkg
+*.dmg
+coverage.out
 
-# local agent/HQ files - never commit
+# local agent/HQ files — never commit
 /.claude/
 /.jsmhq-role.md
