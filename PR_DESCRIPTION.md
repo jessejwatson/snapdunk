@@ -1,92 +1,96 @@
-# [B1-T01] snapdunk prototype: full-screen TUI snapshot → edit → pkg/dmg export
+# [B1-T02] Homebrew: source-build formula, make formula, auto-bump tap on tag
 
-Full snapdunk prototype: a full-screen TUI that snapshots the filesystem, diffs it, lets you curate the changes, and exports a `.pkg` and/or `.dmg` using Apple's tools. There is one commit per milestone (1–9), then follow-up commits for docs/CI/release config and for the final module path and release settings.
+## Summary
 
-## Test it locally
+`brew install jessejwatson/tap/snapdunk` builds snapdunk from source, using GitHub's auto-generated tag tarball. GitHub Releases and goreleaser aren't used. Releasing means tagging on Forgejo; the GitHub mirror then updates the tap automatically.
+
+- **`packaging/homebrew/snapdunk.rb`**: the formula template.
+  - `url` is the GitHub tag tarball, plus `sha256`.
+  - `depends_on "go" => :build` and `depends_on :macos`.
+  - Builds with `std_go_args(ldflags:)` and `-X github.com/jessejwatson/snapdunk/internal/version.Version=#{version}`.
+  - `livecheck` uses `url :stable`, `strategy :git` and a v-tag regex.
+  - The `test` block asserts that `snapdunk --version` prints the version.
+- **Version injection**:
+  - `internal/version.Version` defaults to `dev` and is set by ldflags. `make build` sets it from `git describe --tags --always --dirty` (unchanged).
+  - `--version` now prints just `snapdunk 0.1.0` when only the version is injected (the brew build). `make build` still adds commit and date.
+- **`make formula VERSION=vX.Y.Z`**:
+  - Downloads `https://github.com/jessejwatson/snapdunk/archive/refs/tags/vX.Y.Z.tar.gz`, computes its sha256, renders the template to `dist/snapdunk.rb` and prints it.
+  - A 404 fails with: "tag vX.Y.Z not mirrored to GitHub yet (or the mirror is private)".
+  - A bad or missing VERSION fails with a usage message.
+  - `SHA256=<hex>` skips the download, for offline testing.
+- **`.github/workflows/bump-tap.yml`**:
+  - Runs on `v*` tag pushes, only when `github.server_url == 'https://github.com'`, and skips pre-release tags (containing `-`).
+  - Uses `mislav/bump-homebrew-formula-action@v4` with:
+    - `formula-name: snapdunk`, `formula-path: Formula/snapdunk.rb`, `homebrew-tap: jessejwatson/homebrew-tap`
+    - the tag tarball as `download-url`
+    - `create-pullrequest: false` and `create-branch: false`, so it commits directly to the tap's default branch
+    - `COMMITTER_TOKEN` from secret `TAP_GITHUB_TOKEN`
+  - `.forgejo/workflows/ci.yaml` is untouched.
+- **Removed** `.goreleaser.yaml` and all goreleaser docs.
+- **README**: new Install section and a rewritten Releasing section (how releases flow, one-time setup, each release, manual fallback).
+
+## One-time setup (user)
+
+1. **Tap repo**: create github.com/jessejwatson/homebrew-tap. It already exists and is reachable.
+2. **Make the GitHub mirror public.** It is currently private, so the anonymous tarball URL returns 404 and Homebrew can't download it.
+3. **Forgejo push mirror**: in Forgejo, open the repo → Settings → Repository → Mirror settings. Make sure it syncs on push and pushes tags.
+4. **Token**:
+   - Create a fine-grained GitHub token with *Contents: Read and write* on `jessejwatson/homebrew-tap` only.
+   - Add it to the snapdunk **mirror** as the Actions secret `TAP_GITHUB_TOKEN`.
+5. **Seed the tap**:
+   ```sh
+   git tag v0.1.0 && git push origin v0.1.0      # wait for the mirror to sync
+   make formula VERSION=v0.1.0
+   # in a homebrew-tap checkout:
+   mkdir -p Formula && cp <snapdunk>/dist/snapdunk.rb Formula/snapdunk.rb
+   git add Formula/snapdunk.rb && git commit -m "snapdunk 0.1.0" && git push
+   ```
+   The bump-tap run triggered by this first tag fails harmlessly if it runs before the formula is in the tap. Later tags are automatic.
+
+Each release after that:
 
 ```sh
-# 0) unit tests + build
-make test && make build && ./bin/snapdunk --version
-
-# 1) no-sudo trial (scans only /tmp/snapdunk-trial via --root)
-make trial
-#    In the TUI: New snapshot → name it → pick a mode → wait for "Ready".
-#    In a SECOND terminal (same folder), simulate an install:
-make trial-install
-#    Back in the TUI press Enter, then: curate the tree → n (settings) → Enter (summary) → Enter (export).
-#    The .pkg lands on ~/Desktop. Inspect it with: pkgutil --payload-files ~/Desktop/<Name>-1.0.pkg
-
-# 2) headless checks (macOS): fixture export, and the trial flow without the TUI
-make smoke
-make trial-headless                  # scan → simulated install → scan → export → verify payload
-make trial-headless NO_INFOPLIST=1   # same, with a malformed app (exports with a warning)
-
-# 3) real run against the live system
-sudo ./bin/snapdunk
+git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
-## What's in it
+Then verify:
 
-1. **Scaffold**: Go module `github.com/jessejwatson/snapdunk`, Makefile, Bubble Tea/Lip Gloss shell with a coloured header and key-help footer, `--version`.
-2. **Snapshot engine** (`internal/snapshot`)
-   - Configurable roots and exclusions in `~/.config/snapdunk/config.yaml`, with `SUDO_USER`-aware `~`.
-   - "New files only" and "New & modified" modes. Modified means size/mtime/inode, with an optional SHA-256 check.
-   - Deletions are recorded for information only. Symlinks are recorded, never followed.
-   - Live spinner and item count. `--root` overrides the scan roots.
-3. **Flow**: welcome menu, a not-root warning that offers to quit, project name, mode, baseline scan → "Ready…" → second scan.
-4. **Tree** (`internal/tree`)
-   - Collapsible, arrows or hjkl, Space cascades include/exclude, `/` filter, selected-only toggle.
-   - Noise (`com.apple.*` prefs, `.DS_Store`, crash reports) starts unticked.
-   - NEW/MOD/DEL/ADD badges, and manual add by path.
-5. **Permissions**: owner, group, octal mode or rwx toggles, apply to enclosed items, strip quarantine. Applied to the staged copy only.
-6. **Settings**: identifier (default `com.snapdunk.<name>`), version, name, pre/postinstall in `$EDITOR`, scripts-only package, optional `productsign` identity, output folder (default `~/Desktop`), format.
-7. **Export** (`internal/build`)
-   - Stages into a temp root that mirrors absolute paths (`ditto` on macOS), then applies modes and owners.
-   - `pkgbuild` runs with a component plist that sets `BundleIsRelocatable=false` for every `.app`, then `productbuild`, then `productsign` if an identity is set.
-   - `hdiutil` builds the DMG.
-   - A summary with file count, size and warnings comes first.
-8. **Save/resume**: `~/Library/Application Support/snapdunk/projects/<name>/` holds `project.yaml`, both snapshots and `scripts/`. A reboot between snapshots works.
-9. **Build from .app**: puts the bundle at `/Applications/<Name>.app` and reads its name, version and bundle id from an XML Info.plist.
+```sh
+brew update && brew upgrade snapdunk
+brew test snapdunk
+brew audit --strict jessejwatson/tap/snapdunk
+```
 
-Also included:
-- `snapdunk export --root DIR`: headless packaging, used by the CI smoke test.
-- `.github/workflows/ci.yml`: vet and race tests on ubuntu-latest and macos-latest. macOS also runs `make smoke`, a `.pkg` + `.dmg` export of `testdata/fixture`, checked with `pkgutil`/`hdiutil`.
-- `.goreleaser.yaml`: darwin amd64 and arm64 on GitHub releases. The `brews` section targets `jessejwatson/homebrew-tap` with `skip_upload: true`, so the formula is generated into `dist/` for you to copy into the tap. The README covers install (`brew install jessejwatson/tap/snapdunk`) and has a Releasing section.
+## Test commands
 
-## Fix: trial-flow export failed on macOS
+```sh
+make test                                          # go vet + go test
+make build && ./bin/snapdunk --version             # → snapdunk <git describe> (<commit>, <date>)
+make formula VERSION=v0.1.0 SHA256=$(printf x | shasum -a 256 | cut -c1-64)   # offline render → dist/snapdunk.rb
+ruby -c dist/snapdunk.rb                           # syntax check
+make formula VERSION=v0.1.0                        # real render; 404 message until the tag is on the public mirror
+# after seeding the tap (macOS):
+brew install jessejwatson/tap/snapdunk && brew test snapdunk && brew audit --strict jessejwatson/tap/snapdunk
+```
 
-`make smoke` passed, but exporting from the `make trial` TUI flow failed in `pkgbuild` with `Path ".../root/private/tmp/snapdunk-trial/Applications/Trial.app" ...`.
+### Verified so far (Linux sandbox)
 
-- **Root cause:** `make trial-install` created a fake `Trial.app` with no `Contents/Info.plist`. Export still listed it in the pkgbuild component plist (to set `BundleIsRelocatable=false`), and pkgbuild rejects a component entry that isn't a real bundle.
-- **Why smoke passed:** the fixture's `Hello.app` has an `Info.plist`. Both flows use the same plan and export code; only the input differed.
-- **Not the cause:** the `/tmp` vs `/private/tmp` mismatch. Scan roots are already resolved, and the component plist uses root-relative paths.
+- `go build`, `go vet` and `go test ./...` pass, including a new test for `internal/version`.
+- `make build && ./bin/snapdunk --version` prints the `git describe` version.
+- `make formula` handles all four cases correctly:
+  - no VERSION → usage error
+  - `VERSION=latest` → tag-format error
+  - `VERSION=v0.1.0` → clear 404 "not mirrored to GitHub yet (or the mirror is private)" message
+  - dummy `SHA256` → offline render
+- `ruby -c` passes on the template and the rendered formula (Ruby 3.3).
+- A brew-style build from a git-less source tarball (`go build -trimpath -ldflags "-s -w -X …Version=0.1.0"`) prints `snapdunk 0.1.0`, so the formula's `test` assertion passes.
+- The workflow passes `actionlint` 1.7.12 and `yamllint`.
 
-Fixes:
-1. Only bundles with a staged `Contents/Info.plist` go into the component plist. Others are packaged as plain files, with a warning.
-2. App bundles are packaged whole: selecting anything inside a `.app` (for example, only a modified binary) copies the whole bundle. Permission edits on items inside it still apply. Without this, a "New & modified" diff of an updated app would produce a partial, invalid bundle.
-3. `make trial-install` now creates a proper minimal `Info.plist`. `NO_INFOPLIST=1` keeps the malformed case available for testing.
-4. Error output is never truncated. The TUI wraps it and lets you scroll, shows the log path, and writes every command plus its full output to `<output folder>/snapdunk-build.log`.
-5. The staging temp dir is resolved with `EvalSymlinks` (`/var` → `/private/var`), so all paths given to the tools are canonical.
-6. Added `snapdunk snapshot` and `snapdunk export --baseline` to run the TUI's exact before/after flow headlessly. CI on macOS now runs `make trial-headless`, with and without `Info.plist`, and checks the pkg payload.
+### Unverified / known gaps
 
-## Tests
-
-Unit tests cover:
-- snapshot diff (new, modified, deleted, symlinks, checksum)
-- exclusion matching
-- tree cascade and filter
-- permission propagation, both resolution and staged modes
-- the trial regressions: an app with no Info.plist is left out of the component plist, bundles are packaged whole, and the build log is written untruncated on failure
-- argument construction for pkgbuild, productbuild, productsign and hdiutil, plus the full export command sequence through a fake runner
-
-No Apple tool is executed in tests. `go build`, `go vet` and `go test -race` pass on Linux.
-
-## Known limitations / follow-ups
-
-- **Known gaps: pkgbuild/hdiutil only verified via macOS CI/manual run.** The prototype was developed on Linux. Real `ditto`, `pkgbuild`, `productbuild`, `productsign` and `hdiutil` execution and the `sudo` flow are only exercised by the macOS CI smoke job and the test commands above. Unit tests check their arguments without running them.
-- GoReleaser's `brews` section is deprecated in newer GoReleaser releases in favour of `homebrew_casks`. It still works, but may print a deprecation warning.
-- Uses Bubble Tea/Bubbles/Lip Gloss **v1**. Upstream now recommends v2 (`charm.land/...`), so a migration is possible later.
-- Info.plist reading only handles XML plists. With a binary plist, version and identifier fall back to the defaults and can be edited.
-- Notarisation is out of scope.
+- **No LICENSE in the repo.** The formula has a `# TODO` comment instead of a `license` line, so `brew audit --strict` will flag it. Add a LICENSE, then add `license "<SPDX>"` to the template and the tap formula.
+- **Homebrew itself was not run**: no `brew install`, `brew audit` or `brew style` (no macOS or Homebrew in the sandbox). Run the brew commands above after seeding.
+- **Action inputs**: checked against the action's README and `action.yml` (v4.2 is the latest tag). One thing is untested: whether a *fine-grained* token is enough. The action's docs recommend a classic token with `repo` + `workflow` scopes. Fine-grained Contents read/write should cover editing `Formula/snapdunk.rb`, and `create-pullrequest`/`create-branch: false` stop it from trying to fork. If the first run reports a permissions error, switch `TAP_GITHUB_TOKEN` to a classic token with `repo` scope.
+- **Forgejo ignoring `.github/workflows`** relies on Forgejo reading `.forgejo/workflows` when that folder exists. The `github.server_url` guard covers it either way.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

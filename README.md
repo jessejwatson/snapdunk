@@ -10,9 +10,16 @@ A full-screen, keyboard-driven terminal app for macOS that does what Jamf Compos
 
 snapdunk calls Apple's own tools for packaging. It does not write package formats itself.
 
-> Status: prototype. Not yet released; the Homebrew install below works once the first release is published to the tap.
+> Status: prototype. `brew install` works once the first tag has been released to the tap (see [Releasing](#releasing)).
 
 ## Install
+
+```sh
+brew install jessejwatson/tap/snapdunk
+snapdunk --version
+```
+
+Homebrew builds snapdunk from source: the formula downloads the release tag's source tarball from GitHub and runs `go build`, so Go is pulled in as a build-only dependency. Upgrade with `brew update && brew upgrade snapdunk`.
 
 ### From source
 
@@ -21,15 +28,9 @@ Requires Go 1.24+ and macOS for exporting. Everything else also runs on Linux.
 ```sh
 git clone https://github.com/jessejwatson/snapdunk.git
 cd snapdunk
-make build                   # → ./bin/snapdunk
+make build                   # → ./bin/snapdunk, version from `git describe`
 ./bin/snapdunk --version
 sudo install -m 755 bin/snapdunk /usr/local/bin/snapdunk   # optional
-```
-
-### Homebrew (after the first release)
-
-```sh
-brew install jessejwatson/tap/snapdunk
 ```
 
 ## Test it locally
@@ -153,18 +154,49 @@ internal/tui        Bubble Tea screens
 testdata/fixture    tiny tree used by the CI smoke export
 ```
 
-CI (`.github/workflows/ci.yml`) runs vet and tests on Ubuntu and macOS. On macOS it also runs `make smoke`, which exports `testdata/fixture` to a `.pkg` and a `.dmg`.
+CI (`.forgejo/workflows/ci.yaml`) runs vet and tests on Ubuntu and macOS. On macOS it also runs `make smoke`, which exports `testdata/fixture` to a `.pkg` and a `.dmg`.
 
 ## Releasing
 
-Releases use GoReleaser (`.goreleaser.yaml`). It builds darwin amd64 and arm64, publishes a GitHub release on `jessejwatson/snapdunk`, and generates the Homebrew formula **without uploading it** (`skip_upload: true`).
+How releases flow:
+- Forgejo (`origin`) is the source of truth. Its push mirror copies branches and tags to github.com/jessejwatson/snapdunk.
+- There are no GitHub Releases or prebuilt binaries. The Homebrew formula in github.com/jessejwatson/homebrew-tap builds from GitHub's auto-generated tag tarball (`/archive/refs/tags/vX.Y.Z.tar.gz`).
+- When a `v*` tag reaches the GitHub mirror, `.github/workflows/bump-tap.yml` runs there. It uses [mislav/bump-homebrew-formula-action](https://github.com/mislav/bump-homebrew-formula-action) to rewrite `url` and `sha256` in the tap's `Formula/snapdunk.rb` and commits directly to the tap's default branch.
+- Forgejo's CI only reads `.forgejo/workflows`, so the bump workflow never runs there.
+
+### One-time setup
+
+1. **Create the tap repository** github.com/jessejwatson/homebrew-tap, with a default branch and an empty `Formula/` folder (it can come with step 5).
+2. **Make the GitHub mirror public** (github.com/jessejwatson/snapdunk → Settings → Danger Zone → Change visibility). Homebrew downloads the tag tarball anonymously, so a private mirror gives 404.
+3. **Check the Forgejo push mirror**: in Forgejo, open the repo → Settings → Repository → Mirror settings. The push mirror to GitHub must have "Sync when commits are pushed" enabled and must push tags as well as branches.
+4. **Create the tap token**:
+   - In GitHub, go to Settings → Developer settings → Fine-grained tokens. Repository access: *only* `jessejwatson/homebrew-tap`. Permissions: Contents = Read and write (Metadata = Read is added automatically).
+   - Add the token to the **snapdunk mirror**: Settings → Secrets and variables → Actions → New repository secret, named `TAP_GITHUB_TOKEN`.
+5. **Seed the tap** with the first version:
+   ```sh
+   git tag v0.1.0 && git push origin v0.1.0     # on Forgejo; wait for the mirror to sync
+   make formula VERSION=v0.1.0                  # downloads the GitHub tarball → dist/snapdunk.rb
+   cd ../homebrew-tap && mkdir -p Formula
+   cp ../snapdunk/dist/snapdunk.rb Formula/snapdunk.rb
+   git add Formula/snapdunk.rb && git commit -m "snapdunk 0.1.0" && git push
+   ```
+   If `make formula` reports "tag not mirrored to GitHub yet", wait for the mirror to sync, or check steps 2 and 3.
+
+   The v0.1.0 tag push also triggers `bump-tap` on the mirror. If the tap has no formula yet, that run fails harmlessly; seeding fixes it, and later tags work automatically.
+
+### Each release
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
-GITHUB_TOKEN=... goreleaser release --clean
-# copy the generated formula into the tap repo (github.com/jessejwatson/homebrew-tap)
-cp dist/homebrew/Formula/snapdunk.rb ../homebrew-tap/Formula/snapdunk.rb
-cd ../homebrew-tap && git add Formula/snapdunk.rb && git commit -m "snapdunk v0.1.0" && git push
+git tag vX.Y.Z && git push origin vX.Y.Z        # on Forgejo — that's it
 ```
 
-After that, `brew install jessejwatson/tap/snapdunk` installs the release.
+The mirror syncs the tag, `bump-tap` updates the tap, and users pick it up:
+
+```sh
+brew update && brew upgrade snapdunk            # or: brew install jessejwatson/tap/snapdunk
+brew test snapdunk
+brew audit --strict jessejwatson/tap/snapdunk
+```
+
+- **Pre-release tags** (with a `-`, e.g. `v0.2.0-rc1`) are skipped by the workflow.
+- **Manual fallback** (e.g. the workflow failed): run `make formula VERSION=vX.Y.Z` and commit `dist/snapdunk.rb` to the tap as `Formula/snapdunk.rb`.
