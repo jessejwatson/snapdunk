@@ -233,12 +233,23 @@ func (x Exporter) buildPKG(ctx context.Context, s Settings, tmp, stage, out stri
 		files[name] = string(b)
 	}
 	if len(userItems) > 0 {
-		combined, extra := MergePostinstall(UserHomeScript(s.Identifier, s.HomeTargets(), userItems), files["postinstall"])
-		files["postinstall"] = combined
-		for k, v := range extra {
-			files[k] = v
+		t := s.HomeTargets()
+		generated := map[string]string{
+			"preinstall":  UserHomeGuard(t),
+			"postinstall": UserHomeScript(s.Identifier, t, userItems),
 		}
-		x.log("Generated postinstall for %d user-home item(s)", len(userItems))
+		for _, name := range ScriptNames {
+			gen, ok := generated[name]
+			if !ok || gen == "" {
+				continue
+			}
+			combined, extra := MergeScript(name, gen, files[name])
+			files[name] = combined
+			for k, v := range extra {
+				files[k] = v
+			}
+		}
+		x.log("Generated preinstall check and postinstall for %d user-home item(s) → %s", len(userItems), t.Label())
 	}
 	if len(files) > 0 {
 		dir := filepath.Join(tmp, "scripts")

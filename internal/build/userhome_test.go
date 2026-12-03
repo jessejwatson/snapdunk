@@ -108,10 +108,9 @@ func bashSyntax(t *testing.T, name, script string) {
 	}
 }
 
-func TestUserHomeScriptGolden(t *testing.T) {
-	items := []UserItem{{Rel: "Desktop", Dir: true}, {Rel: "Desktop/it's a note.txt"}, {Rel: "Library/Preferences/com.vendor.plist"}}
-	got, _ := MergePostinstall(UserHomeScript("com.x.demo", DefaultUserHomeTargets, items), "")
-	golden := filepath.Join("testdata", "userhome-postinstall.golden")
+func checkGolden(t *testing.T, name, got string) {
+	t.Helper()
+	golden := filepath.Join("testdata", name)
 	if *update {
 		os.WriteFile(golden, []byte(got), 0o644)
 	}
@@ -120,10 +119,17 @@ func TestUserHomeScriptGolden(t *testing.T) {
 		t.Fatalf("%v (run go test ./internal/build -run Golden -update)", err)
 	}
 	if got != string(want) {
-		t.Errorf("generated postinstall differs from %s; rerun with -update if intended", golden)
+		t.Errorf("generated script differs from %s; rerun with -update if intended", golden)
 	}
-	bashSyntax(t, "postinstall", got)
+	bashSyntax(t, name, got)
+}
 
+var goldenItems = []UserItem{{Rel: "Desktop", Dir: true}, {Rel: "Desktop/it's a note.txt"}, {Rel: "Library/Preferences/com.vendor.plist"}}
+
+func TestUserHomeScriptGolden(t *testing.T) {
+	feuFut := UserHomeTargets{Existing: true, Template: true}
+	got, _ := MergePostinstall(UserHomeScript("com.x.demo", feuFut, goldenItems), "")
+	checkGolden(t, "userhome-postinstall.golden", got)
 	for _, w := range []string{
 		"local SRC='/Library/Application Support/snapdunk/com.x.demo/userhome'",
 		"local FEU=1 FUT=1 CONSOLE=0",
@@ -133,6 +139,7 @@ func TestUserHomeScriptGolden(t *testing.T) {
 		"/Library/User Template/Non_localized",
 		"chown -R -h",
 		"local REMOVE_STAGE=0",
+		"set -u",
 		userHomeBegin, userHomeEnd,
 	} {
 		if !strings.Contains(got, w) {
@@ -141,6 +148,32 @@ func TestUserHomeScriptGolden(t *testing.T) {
 	}
 	if !strings.HasSuffix(got, "exit 0\n") {
 		t.Error("script without a user postinstall must end with exit 0")
+	}
+	for _, bad := range []string{"$USER", "whoami", "$HOME", "/dev/console"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("script must not use %s to find users", bad)
+		}
+	}
+}
+
+func TestConsoleUserScriptGolden(t *testing.T) {
+	post, _ := MergePostinstall(UserHomeScript("com.x.demo", DefaultUserHomeTargets, goldenItems), "")
+	checkGolden(t, "userhome-postinstall-console.golden", post)
+	pre, _ := MergeScript("preinstall", UserHomeGuard(DefaultUserHomeTargets), "")
+	checkGolden(t, "userhome-preinstall-console.golden", pre)
+	for _, w := range []string{
+		"local FEU=0 FUT=0 CONSOLE=1",
+		`scutil <<< "show State:/Users/ConsoleUser"`,
+		`"" | root | loginwindow | _mbsetupuser) return 1`,
+		"dscl . -read \"/Users/$user\" NFSHomeDirectory",
+		"id -gn \"$user\"",
+	} {
+		if !strings.Contains(post, w) {
+			t.Errorf("postinstall missing %q", w)
+		}
+	}
+	if !strings.Contains(pre, "local CONSOLE=1") || !strings.Contains(pre, "exit 1") {
+		t.Errorf("preinstall guard incomplete:\n%s", pre)
 	}
 }
 
@@ -185,18 +218,18 @@ func TestMergePostinstall(t *testing.T) {
 
 func TestUserHomeTargetsExclusive(t *testing.T) {
 	s := DefaultSettings("X", "/o")
-	if s.HomeTargets() != DefaultUserHomeTargets || !s.HomeTargets().Existing || !s.HomeTargets().Template {
-		t.Fatal("default must be FEU + FUT")
+	if d := s.HomeTargets(); !d.Console || d.Existing || d.Template {
+		t.Fatalf("default must be current user only, got %+v", d)
 	}
 	s.UserHome = &UserHomeTargets{Existing: true, Console: true}
-	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "either all existing users or the current console user") {
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), `either "Existing users" or "Current logged-in user only"`) {
 		t.Errorf("FEU + console accepted: %v", err)
 	}
 	s.UserHome = &UserHomeTargets{Console: true, Template: true}
 	if err := s.Validate(); err != nil {
 		t.Error(err)
 	}
-	if l := s.HomeTargets().Label(); l != "the logged-in console user + new user template" {
+	if l := s.HomeTargets().Label(); l != "the user logged in at install time + new users (user template)" {
 		t.Errorf("label %q", l)
 	}
 }
@@ -211,7 +244,7 @@ func TestExportUserHome(t *testing.T) {
 	s.ScriptsDir = scripts
 
 	fr := &fakeRunner{}
-	var pkgRoot, dmgRoot, postinstall string
+	var pkgRoot, dmgRoot, postinstall, preinstall string
 	fr.onRun = func(name string, args []string) (string, error) {
 		switch name {
 		case "pkgbuild":
@@ -222,6 +255,8 @@ func TestExportUserHome(t *testing.T) {
 				case "--scripts":
 					b, _ := os.ReadFile(filepath.Join(args[i+1], "postinstall"))
 					postinstall = string(b)
+					b, _ = os.ReadFile(filepath.Join(args[i+1], "preinstall"))
+					preinstall = string(b)
 				}
 			}
 		case "hdiutil":
@@ -231,8 +266,9 @@ func TestExportUserHome(t *testing.T) {
 	}
 	plan := PlanFromTree(root)
 	sum := Summarize(plan, s, false)
-	if len(sum.Info) != 2 || !strings.Contains(sum.Info[0], "2 file(s) in user home folders → all existing users + new user template") ||
-		!strings.Contains(sum.Info[1], "Fill existing users") {
+	if len(sum.Info) != 4 || !strings.Contains(sum.Info[0], "2 file(s) in user home folders → the user logged in at install time") ||
+		sum.Info[1] != ConsoleUserNote || sum.Info[2] != NotTransactionalNote ||
+		!strings.Contains(sum.Info[3], "Fill existing users") {
 		t.Errorf("summary info = %q", sum.Info)
 	}
 	res, err := Exporter{Runner: fr, GOOS: "darwin", KeepStage: true}.Export(context.Background(), plan, s)
@@ -260,5 +296,9 @@ func TestExportUserHome(t *testing.T) {
 		t.Errorf("postinstall wrong:\n%s", postinstall)
 	}
 	bashSyntax(t, "postinstall", postinstall)
+	if !strings.Contains(preinstall, userGuardBegin) || !strings.Contains(preinstall, "local CONSOLE=1") {
+		t.Errorf("preinstall guard missing:\n%s", preinstall)
+	}
+	bashSyntax(t, "preinstall", preinstall)
 	_ = fs.ModePerm
 }

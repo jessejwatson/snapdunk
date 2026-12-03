@@ -245,6 +245,10 @@ func Summarize(p Plan, s Settings, isRoot bool) Summary {
 			if !t.Existing && !t.Console && !t.Template {
 				*w = append(*w, "No user home target is selected: user files will be installed to the staging folder only.")
 			}
+			if t.Console {
+				sum.Info = append(sum.Info, ConsoleUserNote)
+			}
+			sum.Info = append(sum.Info, NotTransactionalNote)
 		}
 		if s.Format.WantsDMG() {
 			sum.Info = append(sum.Info, files+" stay at /Users/<name>/… in the .dmg. In Jamf, tick 'Fill existing users' / 'Fill user templates' on this package.")
