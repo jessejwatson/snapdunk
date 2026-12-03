@@ -2,6 +2,7 @@ package tree
 
 import (
 	"io/fs"
+	"strings"
 	"testing"
 )
 
@@ -61,5 +62,34 @@ func TestModeHelpers(t *testing.T) {
 	}
 	if FormatMode(0o644) != "0644" {
 		t.Error("FormatMode")
+	}
+}
+
+func TestEditReason(t *testing.T) {
+	r := sample()
+	// Synthetic parent folders with included content are editable — this
+	// was the "p on /Users/<me>" bug: they have no snapshot entry.
+	for _, p := range []string{"/Applications", "/Library", "/Library/Preferences", "/Applications/Foo.app"} {
+		n := r.Find(p)
+		if why := n.EditReason(); why != "" {
+			t.Errorf("%s should be editable, got %q", p, why)
+		}
+	}
+	if r.Find("/Library").HasEntry {
+		t.Fatal("fixture: /Library must be a context node")
+	}
+	// Genuinely uneditable nodes say why.
+	cases := map[string]string{
+		"/usr/local/bin/old": "deleted",
+		"/usr":               "Nothing in usr is included",
+		"/Library/Preferences/com.apple.dock.plist": "Nothing in com.apple.dock.plist is included",
+	}
+	for p, want := range cases {
+		if why := r.Find(p).EditReason(); !strings.Contains(why, want) {
+			t.Errorf("%s: reason %q, want it to mention %q", p, why, want)
+		}
+	}
+	if why := (&Node{Name: "User home (~)", Virtual: true}).EditReason(); !strings.Contains(why, "virtual") {
+		t.Errorf("virtual: %q", why)
 	}
 }

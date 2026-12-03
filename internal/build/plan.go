@@ -57,36 +57,59 @@ func hasRecursivePerm(n *tree.Node) bool {
 	return false
 }
 
-// PlanFromTree collects the included nodes of a curated tree.
+// PlanFromTree collects the included nodes of a curated tree, in path order
+// (parents before children).
 //
 // App bundles are packaged whole: if anything inside a .app is selected, the
 // entire bundle is copied from disk, because a bundle missing its
 // Info.plist or executable is invalid (pkgbuild rejects it, and Installer
 // would leave a broken app). Permission edits on nodes inside the bundle are
 // still applied, as PermOnly items after the bundle copy.
+//
+// Folders that are not payload items themselves but have included content
+// (synthetic parent folders, or unticked folders with ticked children) are
+// created during staging anyway; a permission edit on one becomes a PermOnly
+// item so it is applied to the staged folder instead of being dropped.
 func PlanFromTree(root *tree.Node) Plan {
 	var p Plan
-	done := map[*tree.Node]bool{}
-	for _, n := range root.Selected() {
-		if b := outerBundle(n); b != nil {
-			if !done[b] {
-				done[b] = true
-				p.addBundle(b)
+	root.Walk(func(n *tree.Node) bool {
+		if n == root {
+			return true
+		}
+		if isBundle(n) {
+			if n.State() != tree.None {
+				p.addBundle(n)
 			}
-			continue
+			return false
 		}
-		it := Item{
-			Src:       n.SourcePath(),
-			Dest:      n.Path,
-			IsDir:     n.IsDir(),
-			Recursive: n.Manual && n.IsDir(),
-			Perm:      n.Resolve(),
+		switch {
+		case n.Selectable() && n.Included:
+			it := Item{
+				Src:       n.SourcePath(),
+				Dest:      n.Path,
+				IsDir:     n.IsDir(),
+				Recursive: n.Manual && n.IsDir(),
+				Perm:      n.Resolve(),
+			}
+			if it.Recursive {
+				it.PermDeep = hasRecursivePerm(n)
+				p.Items = append(p.Items, it)
+				return false // the folder copy covers everything below
+			}
+			p.Items = append(p.Items, it)
+		case !n.Perm.Empty() && n.IsDir() && n.State() != tree.None:
+			p.Items = append(p.Items, Item{
+				Src:       n.SourcePath(),
+				Dest:      n.Path,
+				IsDir:     true,
+				Recursive: n.Perm.Recursive,
+				Perm:      n.Resolve(),
+				PermDeep:  n.Perm.Recursive,
+				PermOnly:  true,
+			})
 		}
-		if it.Recursive {
-			it.PermDeep = hasRecursivePerm(n)
-		}
-		p.Items = append(p.Items, it)
-	}
+		return true
+	})
 	return p
 }
 

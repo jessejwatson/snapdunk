@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"io/fs"
 	"os/user"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ const (
 
 type permState struct {
 	node      *tree.Node
+	live      snapshot.Entry // current on-disk metadata, for defaults and display
 	focus     int
 	owner     textinput.Model
 	group     textinput.Model
@@ -61,15 +63,16 @@ func lookupGroup(gid uint32) string {
 
 func (m Model) enterPerms() (tea.Model, tea.Cmd) {
 	n := m.tv.current()
-	if n == nil || !n.HasEntry || n.Kind == snapshot.Deleted {
-		m.flash = "Select an included file or folder to edit its permissions"
+	if why := n.EditReason(); why != "" {
+		m.flash = why
 		return m, nil
 	}
-	p := permState{node: n,
-		owner: newInput(lookupUser(n.Entry.UID), 64),
-		group: newInput(lookupGroup(n.Entry.GID), 64),
+	live := liveEntry(n)
+	p := permState{node: n, live: live,
+		owner: newInput(lookupUser(live.UID), 64),
+		group: newInput(lookupGroup(live.GID), 64),
 		mode:  newInput("", 4),
-		bits:  tree.UnixMode(n.Entry.Mode),
+		bits:  tree.UnixMode(live.Mode),
 	}
 	if e := n.Perm; e != nil {
 		p.owner.SetValue(e.Owner)
@@ -219,7 +222,7 @@ func (m *Model) savePerms() error {
 		Owner:           strings.TrimSpace(p.owner.Value()),
 		Group:           strings.TrimSpace(p.group.Value()),
 		Mode:            mode,
-		SetMode:         p.modeDirty || mode != tree.UnixMode(p.node.Entry.Mode),
+		SetMode:         p.modeDirty || mode != tree.UnixMode(p.live.Mode),
 		Recursive:       p.recursive && p.node.IsDir(),
 		StripQuarantine: p.quar,
 	}
@@ -238,8 +241,8 @@ func (m Model) viewPerms() string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("Permissions: ") + n.Path + "\n")
 	b.WriteString(dimStyle.Render(fmt.Sprintf("Live: %s:%s %s %s — edits apply to the staged payload, never the live system",
-		lookupUser(n.Entry.UID), lookupGroup(n.Entry.GID), tree.FormatMode(tree.UnixMode(n.Entry.Mode)),
-		tree.RWX(tree.UnixMode(n.Entry.Mode)))) + "\n\n")
+		lookupUser(p.live.UID), lookupGroup(p.live.GID), tree.FormatMode(tree.UnixMode(p.live.Mode)),
+		tree.RWX(tree.UnixMode(p.live.Mode)))) + "\n\n")
 
 	label := func(i int, s string) string {
 		if p.focus == i {
@@ -285,4 +288,17 @@ func (m Model) viewPerms() string {
 	}
 	return m.frame("Permissions", b.String(), simpleKeys(
 		"tab/↑↓", "field", "←→", "bit", "space", "toggle", "enter", "save", "ctrl+r", "reset", "esc", "cancel"))
+}
+
+// liveEntry returns the node's recorded metadata, or for synthetic parent
+// folders (which have no snapshot entry) the folder's current on-disk state.
+// If even that is unavailable it falls back to root:wheel 0755.
+func liveEntry(n *tree.Node) snapshot.Entry {
+	if n.HasEntry {
+		return n.Entry
+	}
+	if e, err := snapshot.StatEntry(n.SourcePath()); err == nil {
+		return e
+	}
+	return snapshot.Entry{Path: n.Path, Mode: fs.ModeDir | 0o755}
 }

@@ -25,6 +25,8 @@ type Node struct {
 	Included bool
 	Expanded bool
 	Perm     *PermEdit
+	// Virtual nodes are display-only groupings (the "User home (~)" node).
+	Virtual bool
 
 	Parent   *Node
 	Children []*Node

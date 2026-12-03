@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"strconv"
 	"strings"
+
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
 )
 
 // PermEdit is a permission change requested for a node's staged payload
@@ -129,4 +131,22 @@ func UnixMode(m fs.FileMode) uint32 {
 		v |= 0o1000
 	}
 	return v
+}
+
+// EditReason returns "" when n's permissions can be edited, or a sentence
+// saying why not. Any node with something included at or below it is
+// editable, including synthetic parent folders (context nodes) that only
+// exist because a descendant changed: the edit applies to the staged folder.
+func (n *Node) EditReason() string {
+	switch {
+	case n == nil:
+		return "Nothing is selected."
+	case n.Virtual:
+		return "“" + n.Name + "” is a virtual group; edit the files and folders inside it."
+	case n.Kind == snapshot.Deleted:
+		return n.Name + " was deleted after the first snapshot; deleted items are never packaged."
+	case n.State() == None:
+		return "Nothing in " + n.Name + " is included, so it won't be packaged. Tick it with space first."
+	}
+	return ""
 }
