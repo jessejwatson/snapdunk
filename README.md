@@ -139,30 +139,50 @@ Notarisation is out of scope for now.
 
 A path in `/Users/<name>/` belongs to whoever captured it, so packaging it at that literal path would be wrong on every other Mac. snapdunk groups these items under **👤 User home (~)** in the tree. With `--root`, `<root>/Users/<name>/` counts too. `/Users/Shared` is not a home and keeps its absolute path.
 
-In **Package settings → User home files**, pick where the files go when the `.pkg` installs:
+In **Package settings → User home files** (shown only when there are such items), pick where the files go when the `.pkg` installs:
 
 | Option | Default | What it does |
 |---|---|---|
-| Current logged-in user only | on | The user logged in at install time. If nobody is logged in (login window, Setup Assistant/enrollment), **the install fails** before anything is copied |
+| Current logged-in user only | on | The user logged in at install time. If nobody is logged in (login window, Setup Assistant/enrollment), **the install fails** in the preinstall, before anything is laid down |
+| └ If no one is logged in, deliver to the first user who logs in | off | Only with *Current logged-in user only*. Instead of failing, the install succeeds and a one-time daemon delivers the files to the first user who logs in, then removes itself |
 | Existing users | off | Every local account with UID ≥ 501 and a real home (Composer's "Fill existing users"). Can't be combined with *Current logged-in user only* |
-| New users | off | `/Library/User Template/Non_localized`, so accounts created later get the files (Composer's "Fill user template"). Combines with either option above |
+| New users | off | `/Library/User Template/Non_localized`, so accounts created later get the files (Composer's "Fill user template"). Combines with any option above |
 
-Headless: `snapdunk export --user-home current,new` (values `current`, `existing`, `new`, `none`; default `current`).
+**Shared Macs** (labs, carts): use **Existing users + New users**.
 
-How the `.pkg` does it:
-1. The files are installed to `/Library/Application Support/snapdunk/<identifier>/userhome/<path inside the home>`. This staged copy is kept after install, so a reinstall or a manual rerun can fill users again. (`REMOVE_STAGE=1` in the generated script removes it.)
-2. A generated **preinstall** aborts the install (exit 1) when *Current logged-in user only* is on and nobody is logged in, or when the target isn't the boot volume.
+Headless: `snapdunk export --user-home current,defer,new` (values `current`, `defer`, `existing`, `new`, `none`; default `current`). The choice is saved in `project.yaml` under `package.user_home` (`currentUser`, `deferToFirstLogin`, `existingUsers`, `newUsers`). Projects saved before this setting existed load with *Current logged-in user only*.
+
+**How the `.pkg` does it**
+
+1. The files are installed to `/Library/Application Support/snapdunk/<identifier>/userhome/<path inside the home>`, owned by root. This staged copy is kept after install, so a reinstall or a manual rerun can fill users again (`REMOVE_STAGE=1` in the generated script removes it). The deferred-delivery daemon removes it once it has delivered.
+2. A generated **preinstall** aborts the install (exit 1) when *Current logged-in user only* is on, deferral is off and nobody is logged in. Ticking *New users* doesn't change that. It also aborts when the target isn't the boot volume.
 3. A generated **postinstall** copies the files into each target home with `ditto`, then `chown -R`s them to that user and their primary group (`id -gn`).
-   - The scripts run as root under MDM, so they never use `$USER`, `whoami` or `$HOME`. The console user comes from `scutil` (`State:/Users/ConsoleUser`); `root`, `loginwindow` and `_mbsetupuser` count as nobody. Each home comes from `dscl … NFSHomeDirectory`.
+   - The scripts run as root, so they never use `$USER`, `whoami` or `$HOME`. The console user comes from `scutil` (`State:/Users/ConsoleUser`); `root`, `loginwindow` and `_mbsetupuser` count as nobody. Each home comes from `dscl … NFSHomeDirectory`.
    - Missing intermediate folders are created and owned by the user. Existing folders, and their ownership, are never changed. The script refuses to write through symlinks.
    - Owner/group edits on user home items are ignored; mode edits apply.
-   - Everything is logged to `/var/log/install.log` (lines start with `snapdunk:`) and, via `logger -t snapdunk`, to the system log.
    - It is idempotent: files are copied again on reinstall.
 4. Your own preinstall/postinstall (Settings) runs **after** the generated block, in the same script, between `# >>> your postinstall` / `# <<< your postinstall <<<` markers. Scripts in another language (zsh, python…) ship next to it as `postinstall-user` and are run from it.
 
-**Failures.** Any failed `mkdir`, `ditto` or `chown`, for any user or the template, is logged. The script keeps going for the other users and then exits non-zero, even if your own postinstall ends with `exit 0`. Your MDM then reports the install as failed.
+**Failures.** Any failed `mkdir`, `ditto` or `chown`, for any user or for the template, is logged. The postinstall keeps going for the other users, then exits non-zero, even if your own postinstall ends with `exit 0`. Your MDM then reports the install as failed.
 
-> **Package installs are not transactional.** When the postinstall fails, the files the package already laid down (including the staged copy and any homes that were filled) stay in place.
+> **pkg installs aren't transactional:** a script failure is reported, but files already installed stay. That includes the staged copy and any homes that were already filled.
+
+**Deferred delivery** (*deliver to the first user who logs in*):
+- The package also installs `/Library/Application Support/snapdunk/<identifier>/deliver.sh` (root:wheel 755) and the daemon plist next to it.
+- **Someone is logged in at install time:** the postinstall delivers to them right away and deletes both files. No daemon is left behind.
+- **Nobody is logged in:** the postinstall copies the plist to `/Library/LaunchDaemons/com.snapdunk.<identifier>.deliver.plist` (root:wheel 644) and runs `launchctl bootstrap system` on it. The daemon's label is `com.snapdunk.<identifier>.deliver`. It runs `deliver.sh` as root at load and every 15 s.
+  - While nobody is logged in, `deliver.sh` exits quietly. It logs "waiting for a user to log in" once per boot.
+  - When a user logs in, it copies the files into their home (from `dscl`) and chowns them to that user. It then writes the receipt `/Library/Application Support/snapdunk/<identifier>/delivered-<version>` (user and time), deletes the daemon plist, `deliver.sh` and `userhome/`, and finally boots itself out.
+  - On failure it keeps everything, writes no receipt, exits non-zero, and retries 15 s later. The same error is logged at most every 10 minutes (`.lasterr` in the same folder).
+
+**Logs.** The postinstall's output goes to `/var/log/install.log` (lines start with `snapdunk:`). Every script also logs with `logger -t snapdunk` to the unified log. The deferred-delivery daemon's output goes to `/Library/Logs/snapdunk-<identifier>-deliver.log`.
+
+```sh
+grep snapdunk /var/log/install.log
+cat /Library/Logs/snapdunk-<identifier>-deliver.log
+sudo launchctl print system/com.snapdunk.<identifier>.deliver     # while deferred
+log show --last 1d --predicate 'process == "logger"' | grep snapdunk
+```
 
 **DMG.** The `.dmg` keeps the `/Users/<name>/…` paths. In Jamf, tick *Fill existing users* / *Fill user templates* on the package.
 
