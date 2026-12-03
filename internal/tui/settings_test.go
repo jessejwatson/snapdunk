@@ -23,6 +23,20 @@ func TestToggleHomeExclusive(t *testing.T) {
 	if err := cur.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	cur = toggleHome(cur, sfHomeDefer)
+	if !cur.Defer {
+		t.Fatal("defer must toggle with current user on")
+	}
+	cur = toggleHome(cur, sfHomeExisting)
+	if cur.Defer || cur.Console {
+		t.Fatalf("existing users must clear current user and defer: %+v", cur)
+	}
+	if cur = toggleHome(cur, sfHomeDefer); cur.Defer {
+		t.Fatal("defer must be disabled without current user")
+	}
+	if err := cur.Validate(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestSettingsSkipsHiddenHomeFields(t *testing.T) {

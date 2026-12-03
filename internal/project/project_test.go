@@ -32,7 +32,7 @@ func TestRoundTrip(t *testing.T) {
 	p.Mode = snapshot.NewAndModified
 	p.Roots = []string{"/x"}
 	p.Package.Version = "3.1"
-	p.Package.UserHome = &build.UserHomeTargets{Console: true, Template: true}
+	p.Package.UserHome = &build.UserHomeTargets{Console: true, Template: true, Defer: true}
 	if err := p.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestRoundTrip(t *testing.T) {
 	if q.Stage != StageBaseline || q.Mode != snapshot.NewAndModified || q.Package.Version != "3.1" {
 		t.Fatalf("loaded %+v", q)
 	}
-	if u := q.Package.UserHome; u == nil || *u != (build.UserHomeTargets{Console: true, Template: true}) {
+	if u := q.Package.UserHome; u == nil || *u != (build.UserHomeTargets{Console: true, Template: true, Defer: true}) {
 		t.Errorf("user home targets not persisted: %+v", u)
 	}
 	if q.Package.ScriptsDir != filepath.Join(q.Dir, "scripts") {
@@ -54,6 +54,36 @@ func TestRoundTrip(t *testing.T) {
 	s, err := q.LoadSnapshot("before")
 	if err != nil || s.Entries["/x/a"].Size != 3 {
 		t.Fatalf("snapshot %v %v", s, err)
+	}
+}
+
+func TestLoadOldProjectUserHomeDefaults(t *testing.T) {
+	t.Setenv("SNAPDUNK_DATA_DIR", t.TempDir())
+	p, err := Create("Old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A project.yaml written before the user-home setting existed, and one
+	// with only some of the keys.
+	for _, c := range []struct {
+		yaml string
+		want build.UserHomeTargets
+	}{
+		{"name: Old\nstage: baseline\npackage:\n  name: Old\n  identifier: com.snapdunk.old\n  version: \"1.0\"\n  format: pkg\n",
+			build.UserHomeTargets{Console: true}},
+		{"name: Old\nstage: baseline\npackage:\n  name: Old\n  user_home:\n    newUsers: true\n",
+			build.UserHomeTargets{Console: true, Template: true}},
+	} {
+		if err := os.WriteFile(filepath.Join(p.Dir, "project.yaml"), []byte(c.yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		list, err := List()
+		if err != nil || len(list) != 1 {
+			t.Fatalf("List = %v, %v", list, err)
+		}
+		if got := list[0].Package.HomeTargets(); got != c.want {
+			t.Errorf("loaded %+v, want %+v from:\n%s", got, c.want, c.yaml)
+		}
 	}
 }
 

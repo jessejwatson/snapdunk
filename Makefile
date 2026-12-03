@@ -84,6 +84,16 @@ trial-headless: build trial-reset
 	done > $(TRIAL_OUT)/scripts.txt
 	grep -qx '\(\./\)\{0,1\}postinstall' $(TRIAL_OUT)/scripts.txt
 	grep -qx '\(\./\)\{0,1\}preinstall' $(TRIAL_OUT)/scripts.txt
+	# Current user only (the default): no deferred-delivery daemon.
+	! grep -q 'snapdunk/com.snapdunk.trialheadless/deliver.sh' $(TRIAL_OUT)/payload.txt
+	# Current user + defer: deliver.sh and the daemon plist ship next to userhome/.
+	./$(BINARY) export --root $(TRIAL) --baseline $(TRIAL_OUT)/before.json.gz --mode modified \
+	  --name TrialHeadlessDefer --version 0.0.1 --format pkg --user-home current,defer --out $(TRIAL_OUT)
+	pkgutil --payload-files $(TRIAL_OUT)/TrialHeadlessDefer-0.0.1.pkg > $(TRIAL_OUT)/payload-defer.txt
+	grep -q 'snapdunk/com.snapdunk.trialheadlessdefer/userhome/Desktop/note.txt' $(TRIAL_OUT)/payload-defer.txt
+	grep -q 'snapdunk/com.snapdunk.trialheadlessdefer/deliver.sh' $(TRIAL_OUT)/payload-defer.txt
+	grep -q 'snapdunk/com.snapdunk.trialheadlessdefer/com.snapdunk.com.snapdunk.trialheadlessdefer.deliver.plist' $(TRIAL_OUT)/payload-defer.txt
+	! grep -q 'LaunchDaemons/com.snapdunk' $(TRIAL_OUT)/payload-defer.txt
 	# The .dmg keeps /Users paths (for Jamf FEU/FUT).
 	hdiutil imageinfo $(TRIAL_OUT)/TrialHeadless-0.0.1.dmg > /dev/null
 	@echo "trial-headless OK: $(TRIAL_OUT)"

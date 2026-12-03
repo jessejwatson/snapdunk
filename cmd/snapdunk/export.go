@@ -66,7 +66,7 @@ func runExport(args []string, cfg config.Config) error {
 	format := fs.String("format", "pkg", "pkg, dmg or pkg+dmg")
 	sign := fs.String("sign", "", "Developer ID Installer identity for productsign (optional)")
 	keep := fs.Bool("keep-stage", false, "keep the temporary staging folder")
-	userHome := fs.String("user-home", "current", "where files under /Users/<name>/ go in the .pkg: comma-separated\n\"current\" (user logged in at install time), \"existing\" (all users), \"new\" (user template)")
+	userHome := fs.String("user-home", "current", "where files under /Users/<name>/ go in the .pkg: comma-separated\n\"current\" (user logged in at install time), \"defer\" (with current: if nobody is logged in,\nthe first user who logs in), \"existing\" (all users), \"new\" (user template)")
 	fs.Parse(args)
 	if len(roots) == 0 {
 		fs.Usage()
@@ -177,9 +177,11 @@ func parseUserHome(v string) (build.UserHomeTargets, error) {
 			t.Existing = true
 		case "new", "template", "fut":
 			t.Template = true
+		case "defer":
+			t.Defer = true
 		case "none", "":
 		default:
-			return t, fmt.Errorf("--user-home: unknown target %q (use current, existing, new or none)", p)
+			return t, fmt.Errorf("--user-home: unknown target %q (use current, defer, existing, new or none)", p)
 		}
 	}
 	return t, nil

@@ -22,6 +22,7 @@ const (
 	sfFormat
 	sfPayloadFree
 	sfHomeConsole // user-home targets; only shown when the plan has user-home items
+	sfHomeDefer
 	sfHomeExisting
 	sfHomeTemplate
 	sfPre
@@ -243,7 +244,12 @@ func (m Model) viewSettings() string {
 			}
 			return "[ ]"
 		}
-		b.WriteString(label(sfHomeConsole, build.LabelConsole) + " " + check(t.Console) + dimStyle.Render(" whoever is logged in at install time (install fails if nobody is)") + "\n")
+		b.WriteString(label(sfHomeConsole, build.LabelConsole) + " " + check(t.Console) + dimStyle.Render(" whoever is logged in at install time") + "\n")
+		if t.Console {
+			b.WriteString(label(sfHomeDefer, "  └ Defer") + " " + check(t.Defer) + dimStyle.Render(" "+build.LabelDefer) + "\n")
+		} else {
+			b.WriteString(label(sfHomeDefer, "  └ Defer") + " " + dimStyle.Render("[-] only with "+build.LabelConsole) + "\n")
+		}
 		b.WriteString(label(sfHomeExisting, build.LabelExisting) + " " + check(t.Existing) + dimStyle.Render(" every local user account (Fill existing users)") + "\n")
 		b.WriteString(label(sfHomeTemplate, build.LabelTemplate) + " " + check(t.Template) + dimStyle.Render(" accounts created later (Fill user template)") + "\n")
 		b.WriteString(dimStyle.Render(" "+build.LabelConsole+" and "+build.LabelExisting+" are mutually exclusive. The .dmg keeps /Users/<name>/ paths.") + "\n\n")
@@ -297,11 +303,17 @@ func toggleHome(t build.UserHomeTargets, field int) build.UserHomeTargets {
 		t.Console = !t.Console
 		if t.Console {
 			t.Existing = false
+		} else {
+			t.Defer = false
+		}
+	case sfHomeDefer:
+		if t.Console { // only meaningful with the current user
+			t.Defer = !t.Defer
 		}
 	case sfHomeExisting:
 		t.Existing = !t.Existing
 		if t.Existing {
-			t.Console = false
+			t.Console, t.Defer = false, false
 		}
 	case sfHomeTemplate:
 		t.Template = !t.Template

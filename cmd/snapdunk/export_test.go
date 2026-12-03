@@ -8,10 +8,11 @@ import (
 
 func TestParseUserHome(t *testing.T) {
 	for in, want := range map[string]build.UserHomeTargets{
-		"current":      {Console: true},
-		"current,new":  {Console: true, Template: true},
-		"existing,new": {Existing: true, Template: true},
-		"none":         {},
+		"current":       {Console: true},
+		"current,new":   {Console: true, Template: true},
+		"current,defer": {Console: true, Defer: true},
+		"existing,new":  {Existing: true, Template: true},
+		"none":          {},
 	} {
 		got, err := parseUserHome(in)
 		if err != nil || got != want {
@@ -21,7 +22,9 @@ func TestParseUserHome(t *testing.T) {
 	if _, err := parseUserHome("everyone"); err == nil {
 		t.Error("unknown target accepted")
 	}
-	if t2, _ := parseUserHome("current,existing"); t2.Validate() == nil {
-		t.Error("current + existing must be rejected")
+	for _, bad := range []string{"current,existing", "existing,defer"} {
+		if t2, _ := parseUserHome(bad); t2.Validate() == nil {
+			t.Errorf("%s must be rejected", bad)
+		}
 	}
 }
