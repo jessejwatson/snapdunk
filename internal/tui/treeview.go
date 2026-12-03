@@ -120,6 +120,8 @@ func (m Model) keyDiff(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if cur != nil {
 			cur.Toggle()
 		}
+	case "p":
+		return m.enterPerms()
 	case "E":
 		t.root.SetExpanded(true)
 	case "C":
@@ -256,7 +258,7 @@ func (m Model) viewDiff() string {
 	}
 	return m.frame("Changes", b.String(), simpleKeys(
 		"↑↓/jk", "move", "←→/hl", "fold", "space", "include", "/", "filter",
-		"s", "selected only", "a", "add path", "E/C", "expand/collapse all", "q", "quit"))
+		"s", "selected only", "a", "add path", "p", "permissions", "E/C", "expand/collapse all", "q", "quit"))
 }
 
 func checkbox(n *tree.Node) string {

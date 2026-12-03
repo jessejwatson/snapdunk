@@ -35,6 +35,7 @@ const (
 	scrScanning
 	scrReady
 	scrDiff
+	scrPerms
 )
 
 // Model is the root Bubble Tea model.
@@ -56,6 +57,7 @@ type Model struct {
 	after   *snapshot.Snapshot
 	changes []snapshot.Change
 	tv      treeState
+	perm    permState
 
 	flash string // one-line status message
 	err   error
@@ -127,6 +129,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.keyReady(msg)
 	case scrDiff:
 		return m.keyDiff(msg)
+	case scrPerms:
+		return m.keyPerms(msg)
 	}
 	return m, nil
 }
@@ -159,6 +163,8 @@ func (m Model) View() string {
 		return m.viewReady()
 	case scrDiff:
 		return m.viewDiff()
+	case scrPerms:
+		return m.viewPerms()
 	}
 	return ""
 }
