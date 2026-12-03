@@ -23,6 +23,12 @@ func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "project" {
+		if err := runProject(os.Args[2:], os.Stdin, os.Stdout, stdinIsTTY()); err != nil {
+			exitErr(err)
+		}
+		return
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "export" || os.Args[1] == "snapshot") {
 		cfg, err := config.Load()
 		if err != nil {
@@ -75,6 +81,8 @@ Usage:
   snapdunk [--root DIR]...            open the full-screen TUI
   snapdunk snapshot --root DIR --out FILE
                                       take a baseline snapshot without the TUI
+  snapdunk project list | rm <name> [--yes]
+                                      list saved projects / move one to the Trash
   snapdunk export --root DIR [--baseline FILE] [flags]
                                       package DIR's changes (or contents) without
                                       the TUI (run "snapdunk export -h" for flags)

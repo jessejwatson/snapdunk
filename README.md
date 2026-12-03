@@ -65,6 +65,7 @@ sudo ./bin/snapdunk
 ```
 snapdunk [--root DIR]...                              open the TUI
 snapdunk snapshot --root DIR --out before.json.gz     baseline snapshot, no TUI
+snapdunk project list | rm <name> [--yes]             list / delete saved projects (to the Trash)
 snapdunk export --root DIR [--baseline before.json.gz] [--user-home current,new] [flags]
                                                       package the changes (or, without
                                                       --baseline, everything) — see -h
@@ -73,7 +74,7 @@ snapdunk --version
 
 | Screen | Keys |
 |---|---|
-| Welcome | ↑/↓ move, Enter select: **New snapshot** / **Build from a .app** / **Open saved project** |
+| Welcome | ↑/↓ move, Enter select: **New snapshot** / **Build from a .app** / **Open saved project** (`d` deletes a project) |
 | Mode | New files only, or New & modified (size/mtime/inode). `c` adds SHA-256 checksums |
 | Ready | Install your software, then press Enter for the second snapshot. Your progress is saved, so you can quit and reboot here |
 | Tree | ↑↓/jk move · ←→/hl fold · Space include/exclude (cascades) · `/` filter · `s` selected only · `a` add a path · `p` permissions · `E`/`C` expand/collapse all · `w` save · `n` package settings. Files under `/Users/<name>/` are grouped under **👤 User home (~)** at the top |
@@ -119,6 +120,13 @@ Each session is a folder under `~/Library/Application Support/snapdunk/projects/
 - `scripts/`: preinstall and postinstall
 
 A reboot between the two snapshots is fine: choose **Open saved project**.
+
+**Deleting a project.** In **Open saved project**, press `d` (or Delete/Backspace) on a project. A dialog shows its name, last modified date and size, with Cancel selected by default. Choose Delete to move the project folder to your Trash (`~/.Trash`, or the invoking user's Trash under sudo). If it can't be moved, snapdunk asks "Permanently delete? y/N". The project that is currently open can't be deleted. Headless:
+
+```sh
+snapdunk project list
+snapdunk project rm <name>          # asks first; use --yes in scripts (required without a terminal)
+```
 
 ### How export works
 
