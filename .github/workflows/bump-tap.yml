@@ -1,0 +1,42 @@
+# Bump the Homebrew tap whenever a release tag is pushed.
+#
+# Runs ONLY on the GitHub mirror (github.com/jessejwatson/snapdunk). The source
+# of truth is Forgejo; its push mirror delivers the v* tag here. Forgejo's own
+# CI lives in .forgejo/workflows and ignores this directory while that one
+# exists; the `if:` below is a second guard in case it ever runs elsewhere.
+#
+# Requires the repository secret TAP_GITHUB_TOKEN: a fine-grained token with
+# "Contents: read and write" on jessejwatson/homebrew-tap only.
+name: bump-tap
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  homebrew:
+    name: Bump jessejwatson/homebrew-tap
+    # Only on GitHub, and skip pre-release tags such as v1.2.0-rc1.
+    if: github.server_url == 'https://github.com' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: mislav/bump-homebrew-formula-action@v4
+        with:
+          formula-name: snapdunk
+          formula-path: Formula/snapdunk.rb
+          homebrew-tap: jessejwatson/homebrew-tap
+          tag-name: ${{ github.ref_name }}
+          download-url: https://github.com/jessejwatson/snapdunk/archive/refs/tags/${{ github.ref_name }}.tar.gz
+          # Commit straight to the tap's default branch; no fork, branch or PR.
+          create-pullrequest: false
+          create-branch: false
+          commit-message: |
+            snapdunk {{version}}
+
+            Bumped automatically from jessejwatson/snapdunk@${{ github.ref_name }}
+            by https://github.com/mislav/bump-homebrew-formula-action
+        env:
+          COMMITTER_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
