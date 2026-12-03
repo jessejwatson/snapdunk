@@ -1,0 +1,6 @@
+/bin/
+/dist/
+
+# local agent/HQ files - never commit
+/.claude/
+/.jsmhq-role.md
