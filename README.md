@@ -48,8 +48,10 @@ make trial-install
 #    Back in the TUI press Enter, then: curate the tree → n (settings) → Enter (summary) → Enter (export).
 #    The .pkg lands on ~/Desktop. Inspect it with: pkgutil --payload-files ~/Desktop/<Name>-1.0.pkg
 
-# 2) headless smoke export of testdata/fixture to .pkg + .dmg (macOS)
+# 2) headless checks (macOS): fixture export, and the trial flow without the TUI
 make smoke
+make trial-headless                  # scan → simulated install → scan → export → verify payload
+make trial-headless NO_INFOPLIST=1   # same, with a malformed app (exports with a warning)
 
 # 3) real run against the live system
 sudo ./bin/snapdunk
@@ -60,8 +62,11 @@ sudo ./bin/snapdunk
 ## Using it
 
 ```
-snapdunk [--root DIR]...            open the TUI
-snapdunk export --root DIR [flags]  package DIR's contents without the TUI (see -h)
+snapdunk [--root DIR]...                              open the TUI
+snapdunk snapshot --root DIR --out before.json.gz     baseline snapshot, no TUI
+snapdunk export --root DIR [--baseline before.json.gz] [flags]
+                                                      package the changes (or, without
+                                                      --baseline, everything) — see -h
 snapdunk --version
 ```
 
@@ -120,6 +125,10 @@ A reboot between the two snapshots is fine: choose **Open saved project**.
 2. **PKG**: `pkgbuild --root <stage> --install-location / --ownership preserve|recommended` runs with a component plist that sets `BundleIsRelocatable=false` for every `.app`. Then `productbuild`, then `productsign` if you set an identity.
    - `preserve` is used under sudo, `recommended` otherwise.
 3. **DMG**: `hdiutil create -srcfolder <stage> -format UDZO`.
+
+**App bundles are packaged whole.** If anything inside a `.app` is selected, the whole bundle is copied from disk, because a partial bundle is invalid. Permission edits inside the bundle still apply. Only bundles with `Contents/Info.plist` go into the component plist; a malformed "app" is packaged as plain files, with a warning.
+
+Every command and its full output go to **`<output folder>/snapdunk-build.log`**. When an export fails, the TUI shows that path along with the full, wrapped error.
 
 Notarisation is out of scope for now.
 

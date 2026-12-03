@@ -38,10 +38,20 @@ jobs:
           for i in 1 2 3; do make smoke && exit 0; echo "retrying ($i)"; sleep 5; done
           exit 1
 
+      - name: Headless trial flow (scan → install → scan → export)
+        if: runner.os == 'macOS'
+        run: |
+          for i in 1 2 3; do make trial-headless && break; [ $i = 3 ] && exit 1; echo "retrying ($i)"; sleep 5; done
+          # Regression: an app without Info.plist must still export (with a warning).
+          for i in 1 2 3; do make trial-headless NO_INFOPLIST=1 TRIAL_OUT=/tmp/snapdunk-trial-out-noplist && break; [ $i = 3 ] && exit 1; sleep 5; done
+
       - name: Upload smoke artefacts
         if: runner.os == 'macOS' && always()
         uses: actions/upload-artifact@v4
         with:
           name: smoke-export
-          path: /tmp/snapdunk-smoke/
+          path: |
+            /tmp/snapdunk-smoke/
+            /tmp/snapdunk-trial-out/
+            /tmp/snapdunk-trial-out-noplist/
           if-no-files-found: ignore

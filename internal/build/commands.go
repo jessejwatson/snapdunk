@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -99,4 +100,19 @@ func ComponentPlist(apps []string) []byte {
 	}
 	b.WriteString("</array>\n</plist>\n")
 	return b.Bytes()
+}
+
+// SplitValidApps separates bundles that have Contents/Info.plist in the
+// staged root from ones that do not. pkgbuild rejects a component plist
+// entry whose bundle has no Info.plist, so only valid bundles are listed.
+func SplitValidApps(root string, apps []string) (valid, invalid []string) {
+	for _, a := range apps {
+		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(a), "Contents", "Info.plist"))
+		if err == nil && info.Mode().IsRegular() {
+			valid = append(valid, a)
+		} else {
+			invalid = append(invalid, a)
+		}
+	}
+	return valid, invalid
 }

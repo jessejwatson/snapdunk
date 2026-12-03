@@ -17,20 +17,20 @@ import (
 type fakeRunner struct {
 	calls   [][]string
 	missing map[string]bool
-	onRun   func(name string, args []string)
+	onRun   func(name string, args []string) (string, error)
 }
 
-func (f *fakeRunner) Run(_ context.Context, name string, args ...string) error {
+func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string, error) {
 	f.calls = append(f.calls, append([]string{name}, args...))
 	if name == "ditto" { // behave like ditto so later steps see the staged files
 		if err := (Stager{}).copyTree(args[0], args[1]); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if f.onRun != nil {
-		f.onRun(name, args)
+		return f.onRun(name, args)
 	}
-	return nil
+	return "", nil
 }
 
 func (f *fakeRunner) LookPath(name string) (string, error) {
@@ -157,13 +157,14 @@ func TestExportCommandSequence(t *testing.T) {
 
 	fr := &fakeRunner{}
 	var plist string
-	fr.onRun = func(name string, args []string) {
+	fr.onRun = func(name string, args []string) (string, error) {
 		for i, a := range args {
 			if a == "--component-plist" {
 				b, _ := os.ReadFile(args[i+1])
 				plist = string(b)
 			}
 		}
+		return "", nil
 	}
 	x := Exporter{Runner: fr, GOOS: "darwin"}
 	res, err := x.Export(context.Background(), PlanFromTree(root), s)
@@ -239,6 +240,152 @@ func TestSummarize(t *testing.T) {
 	for _, w := range []string{"under /Users", "no longer exist", "unsigned", "Not running as root"} {
 		if !strings.Contains(all, w) {
 			t.Errorf("missing warning %q in:\n%s", w, all)
+		}
+	}
+}
+
+// trialFixture mirrors `make trial-install`: a fake app WITHOUT Info.plist
+// whose files arrive in the diff individually, plus one modified file.
+func trialFixture(t *testing.T, withInfoPlist bool) (live string, root *tree.Node) {
+	live, _ = filepath.EvalSymlinks(t.TempDir())
+	app := filepath.Join(live, "Applications", "Trial.app")
+	mk(t, filepath.Join(app, "Contents", "MacOS", "Trial"), "#!/bin/sh\n", 0o755)
+	if withInfoPlist {
+		mk(t, filepath.Join(app, "Contents", "Info.plist"), "<plist/>", 0o644)
+	}
+	mk(t, filepath.Join(live, "Library", "LaunchDaemons", "com.vendor.trial.plist"), "<plist/>", 0o644)
+	var changes []snapshot.Change
+	filepath.WalkDir(live, func(p string, d fs.DirEntry, err error) error {
+		if p != live && err == nil {
+			e, _ := snapshot.StatEntry(p)
+			changes = append(changes, snapshot.Change{Kind: snapshot.New, Entry: e})
+		}
+		return err
+	})
+	return live, tree.Build(changes, nil)
+}
+
+// Regression for the trial-flow export failure: a staged .app without
+// Contents/Info.plist must not be listed in the component plist (pkgbuild
+// rejects it); it is staged as plain files and reported as a warning.
+func TestExportSkipsInvalidBundleInComponentPlist(t *testing.T) {
+	live, root := trialFixture(t, false)
+	out := t.TempDir()
+	fr := &fakeRunner{}
+	var pkgArgs []string
+	fr.onRun = func(name string, args []string) (string, error) {
+		if name == "pkgbuild" {
+			pkgArgs = args
+		}
+		return "", nil
+	}
+	res, err := Exporter{Runner: fr, GOOS: "darwin"}.Export(context.Background(), PlanFromTree(root), DefaultSettings("Trial", out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(pkgArgs, " "), "--component-plist") {
+		t.Errorf("invalid bundle passed to pkgbuild via component plist: %q", pkgArgs)
+	}
+	var warned bool
+	for _, w := range res.Warnings {
+		warned = warned || strings.Contains(w, "Trial.app has no Contents/Info.plist")
+	}
+	if !warned {
+		t.Errorf("no warning about the invalid bundle: %v", res.Warnings)
+	}
+	_ = live
+}
+
+// With a real Info.plist the same tree lists the bundle, non-relocatable.
+func TestExportListsValidBundle(t *testing.T) {
+	live, root := trialFixture(t, true)
+	fr := &fakeRunner{}
+	var plist string
+	fr.onRun = func(name string, args []string) (string, error) {
+		for i, a := range args {
+			if a == "--component-plist" {
+				b, _ := os.ReadFile(args[i+1])
+				plist = string(b)
+			}
+		}
+		return "", nil
+	}
+	if _, err := (Exporter{Runner: fr, GOOS: "darwin"}).Export(context.Background(), PlanFromTree(root), DefaultSettings("Trial", t.TempDir())); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimPrefix(filepath.Join(live, "Applications", "Trial.app"), "/")
+	if !strings.Contains(plist, "<string>"+want+"</string>") {
+		t.Fatalf("component plist missing %s:\n%s", want, plist)
+	}
+}
+
+// Selecting only a modified file inside an app still stages the whole bundle,
+// and per-node permission edits inside it are still applied.
+func TestBundlePackagedWhole(t *testing.T) {
+	live, _ := filepath.EvalSymlinks(t.TempDir())
+	app := filepath.Join(live, "Applications", "Old.app")
+	mk(t, filepath.Join(app, "Contents", "Info.plist"), "<plist/>", 0o644)
+	mk(t, filepath.Join(app, "Contents", "MacOS", "Old"), "v2", 0o755)
+	mk(t, filepath.Join(app, "Contents", "Resources", "a.txt"), "a", 0o644)
+	mk(t, filepath.Join(app, "Contents", "Resources", ".DS_Store"), "", 0o644)
+
+	e1, _ := snapshot.StatEntry(filepath.Join(app, "Contents", "MacOS", "Old"))
+	e2, _ := snapshot.StatEntry(filepath.Join(app, "Contents", "Resources", ".DS_Store"))
+	root := tree.Build([]snapshot.Change{
+		{Kind: snapshot.Modified, Entry: e1},
+		{Kind: snapshot.New, Entry: e2},
+	}, snapshot.NewMatcher([]string{".DS_Store"}))
+	root.Find(filepath.Join(app, "Contents", "MacOS", "Old")).Perm = &tree.PermEdit{Mode: 0o700, SetMode: true}
+
+	plan := PlanFromTree(root)
+	if len(plan.Items) != 2 || plan.Items[0].Dest != app || !plan.Items[0].Recursive || !plan.Items[1].PermOnly {
+		t.Fatalf("plan = %+v", plan.Items)
+	}
+	if len(plan.Notes) != 1 || !strings.Contains(plan.Notes[0], "1 unticked") {
+		t.Errorf("notes = %v", plan.Notes)
+	}
+	stage := t.TempDir()
+	st := Stager{Runner: &fakeRunner{}}
+	if err := st.Stage(context.Background(), plan, stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyPerms(context.Background(), plan, stage, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"Contents/Info.plist", "Contents/Resources/a.txt", "Contents/MacOS/Old"} {
+		if _, err := os.Stat(StagePath(stage, filepath.Join(app, rel))); err != nil {
+			t.Errorf("%s not staged: %v", rel, err)
+		}
+	}
+	if fi, _ := os.Stat(StagePath(stage, filepath.Join(app, "Contents", "MacOS", "Old"))); fi.Mode().Perm() != 0o700 {
+		t.Errorf("perm edit inside bundle not applied: %v", fi.Mode())
+	}
+}
+
+func TestBuildLogWrittenOnFailure(t *testing.T) {
+	_, root := trialFixture(t, true)
+	out := t.TempDir()
+	long := strings.Repeat("x", 5000)
+	fr := &fakeRunner{onRun: func(name string, _ []string) (string, error) {
+		if name == "pkgbuild" {
+			return "pkgbuild: error: Path \"" + long + "\" is bad\n", fmt.Errorf("exit status 1")
+		}
+		return "", nil
+	}}
+	res, err := Exporter{Runner: fr, GOOS: "darwin"}.Export(context.Background(), PlanFromTree(root), DefaultSettings("Trial", out))
+	if err == nil {
+		t.Fatal("expected failure")
+	}
+	if !strings.Contains(err.Error(), long) {
+		t.Error("error output was truncated")
+	}
+	if res.LogPath != filepath.Join(out, LogName) {
+		t.Fatalf("LogPath = %q", res.LogPath)
+	}
+	b, _ := os.ReadFile(res.LogPath)
+	for _, want := range []string{"$ pkgbuild --root", long, "EXPORT FAILED"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("log missing %.40q", want)
 		}
 	}
 }

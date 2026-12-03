@@ -14,14 +14,50 @@ import (
 	"github.com/jessejwatson/snapdunk/internal/tree"
 )
 
-// runExport implements `snapdunk export`: package everything under --root
-// without the TUI. It treats the root's current contents as "new" (an empty
-// baseline), applies the configured exclusions and noise rules, and exports.
-// Used by CI for a smoke test and handy for scripting.
+// runSnapshot implements `snapdunk snapshot --root DIR --out FILE`: take a
+// baseline snapshot headlessly (for `export --baseline`).
+func runSnapshot(args []string, cfg config.Config) error {
+	fs := flag.NewFlagSet("snapshot", flag.ExitOnError)
+	var roots multiFlag
+	fs.Var(&roots, "root", "directory to snapshot (repeatable, required)")
+	out := fs.String("out", "", "file to write the snapshot to (required)")
+	checksum := fs.Bool("checksum", false, "record SHA-256 checksums")
+	fs.Parse(args)
+	if len(roots) == 0 || *out == "" {
+		fs.Usage()
+		return fmt.Errorf("--root and --out are required")
+	}
+	resolved := snapshot.ResolveRoots(roots)
+	if len(resolved) == 0 {
+		return fmt.Errorf("none of the --root directories exist")
+	}
+	snap, err := snapshot.Scan(context.Background(), snapshot.Options{
+		Roots:    resolved,
+		Exclude:  snapshot.NewMatcher(config.ExpandAll(cfg.Exclude)),
+		Checksum: *checksum,
+	})
+	if err != nil {
+		return err
+	}
+	if err := snapshot.Save(*out, snap); err != nil {
+		return err
+	}
+	fmt.Printf("snapshot of %d items written to %s\n", len(snap.Entries), *out)
+	return nil
+}
+
+// runExport implements `snapdunk export`: package changes under --root
+// without the TUI. With --baseline it diffs against a snapshot taken by
+// `snapdunk snapshot` (exactly like the TUI's before/after flow); without it,
+// everything under the root counts as new. The configured exclusions and
+// noise rules apply, then the same plan/export code as the TUI runs.
+// Used by CI and handy for scripting.
 func runExport(args []string, cfg config.Config) error {
 	fs := flag.NewFlagSet("export", flag.ExitOnError)
 	var roots multiFlag
 	fs.Var(&roots, "root", "directory whose contents become the payload (repeatable, required)")
+	baseline := fs.String("baseline", "", "snapshot from `snapdunk snapshot`; package only what changed since")
+	modeFlag := fs.String("mode", "modified", "with --baseline: \"new\" (new files only) or \"modified\" (new & modified)")
 	name := fs.String("name", "", "package name (default: base name of the first --root)")
 	ident := fs.String("identifier", "", "package identifier (default com.snapdunk.<name>)")
 	version := fs.String("version", "1.0", "package version")
@@ -39,20 +75,38 @@ func runExport(args []string, cfg config.Config) error {
 	if len(resolved) == 0 {
 		return fmt.Errorf("none of the --root directories exist")
 	}
+	before := &snapshot.Snapshot{Entries: map[string]snapshot.Entry{}}
+	mode := snapshot.NewOnly
+	if *baseline != "" {
+		var err error
+		if before, err = snapshot.Load(*baseline); err != nil {
+			return fmt.Errorf("load baseline: %w", err)
+		}
+		switch *modeFlag {
+		case "new":
+		case "modified":
+			mode = snapshot.NewAndModified
+		default:
+			return fmt.Errorf("--mode must be new or modified")
+		}
+	}
 	snap, err := snapshot.Scan(context.Background(), snapshot.Options{
-		Roots:   resolved,
-		Exclude: snapshot.NewMatcher(config.ExpandAll(cfg.Exclude)),
+		Roots:    resolved,
+		Exclude:  snapshot.NewMatcher(config.ExpandAll(cfg.Exclude)),
+		Checksum: before.Checksum,
 	})
 	if err != nil {
 		return err
 	}
-	// The roots themselves are context, not payload.
-	for _, r := range resolved {
-		delete(snap.Entries, r)
+	if *baseline == "" {
+		// The roots themselves are context, not payload.
+		for _, r := range resolved {
+			delete(snap.Entries, r)
+		}
 	}
-	empty := &snapshot.Snapshot{Entries: map[string]snapshot.Entry{}}
-	root := tree.Build(snapshot.Diff(empty, snap, snapshot.NewOnly),
-		snapshot.NewMatcher(config.ExpandAll(cfg.Noise)))
+	changes := snapshot.Diff(before, snap, mode)
+	root := tree.Build(changes, snapshot.NewMatcher(config.ExpandAll(cfg.Noise)))
+	fmt.Printf("%d changes since baseline\n", len(changes))
 
 	n := *name
 	if n == "" {
@@ -80,10 +134,13 @@ func runExport(args []string, cfg config.Config) error {
 	logf := func(l string) { fmt.Println(l) }
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	x := build.Exporter{Runner: build.ExecRunner{Log: logf}, IsRoot: config.IsRoot(), Log: logf, KeepStage: *keep}
+	x := build.Exporter{Runner: build.ExecRunner{}, IsRoot: config.IsRoot(), Log: logf, KeepStage: *keep}
 	res, err := x.Export(ctx, plan, s)
 	if *keep && res.StageDir != "" {
 		fmt.Println("staging folder kept at", res.StageDir)
+	}
+	if res.LogPath != "" {
+		fmt.Println("build log:", res.LogPath)
 	}
 	if err != nil {
 		return err

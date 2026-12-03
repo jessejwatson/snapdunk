@@ -25,6 +25,7 @@ type exportState struct {
 	result  build.Result
 	err     error
 	done    bool
+	errOff  int // scroll offset of the wrapped error text
 }
 
 // logBuf is appended to by the export goroutine and read by View.
@@ -70,12 +71,24 @@ func (m Model) keySummary(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case e.done:
 		switch msg.String() {
+		case "up", "k":
+			e.errOff = max(e.errOff-1, 0)
+		case "down", "j":
+			e.errOff++
+		case "pgup":
+			e.errOff = max(e.errOff-m.bodyHeight()/2, 0)
+		case "pgdown", " ":
+			e.errOff += m.bodyHeight() / 2
 		case "q":
 			return m.quit()
 		case "esc", "b":
 			m.scr = scrDiff
 		case "enter", "s":
 			return m.enterSettings()
+		}
+		if e.err != nil {
+			maxOff := len(m.wrapLines(e.err.Error())) - max(m.bodyHeight()-5, 3)
+			e.errOff = max(min(e.errOff, maxOff), 0)
 		}
 		return m, nil
 	}
@@ -100,7 +113,7 @@ func (m Model) startExport() (tea.Model, tea.Cmd) {
 	e.spin.Spinner = spinner.Dot
 	e.spin.Style = titleStyle
 	log := e.log
-	x := build.Exporter{Runner: build.ExecRunner{Log: log.add}, IsRoot: config.IsRoot(), Log: log.add}
+	x := build.Exporter{Runner: build.ExecRunner{}, IsRoot: config.IsRoot(), Log: log.add}
 	plan, settings := e.plan, m.pkg
 	run := func() tea.Msg {
 		res, err := x.Export(ctx, plan, settings)
@@ -122,20 +135,42 @@ func (m Model) viewSummary() string {
 	switch {
 	case e.running:
 		b.WriteString(e.spin.View() + " " + titleStyle.Render("Exporting…") + "\n\n")
-		for _, l := range e.log.tail(max(m.bodyHeight()-4, 3)) {
-			b.WriteString(dimStyle.Render(l) + "\n")
+		h := max(m.bodyHeight()-4, 3)
+		var lines []string
+		for _, l := range e.log.tail(h) {
+			lines = append(lines, m.wrapLines(l)...)
 		}
+		if len(lines) > h {
+			lines = lines[len(lines)-h:]
+		}
+		b.WriteString(dimStyle.Render(strings.Join(lines, "\n")))
 		return m.frame("Exporting", b.String(), simpleKeys("esc", "cancel"))
 	case e.done && e.err != nil:
-		b.WriteString(errStyle.Render("✗ Export failed") + "\n\n" + e.err.Error() + "\n\n")
-		for _, l := range e.log.tail(8) {
-			b.WriteString(dimStyle.Render(l) + "\n")
+		// Log path first so it is always visible; the full error is wrapped
+		// (never cut at the terminal edge) and scrollable.
+		b.WriteString(errStyle.Render("✗ Export failed") + "\n")
+		if e.result.LogPath != "" {
+			b.WriteString("Full build log: " + titleStyle.Render(e.result.LogPath) + "\n")
 		}
-		return m.frame("Export failed", b.String(), simpleKeys("enter", "settings", "esc", "back to tree", "q", "quit"))
+		b.WriteString("\n")
+		lines := m.wrapLines(e.err.Error())
+		h := max(m.bodyHeight()-5, 3)
+		e.errOff = max(min(e.errOff, len(lines)-h), 0)
+		end := min(e.errOff+h, len(lines))
+		b.WriteString(strings.Join(lines[e.errOff:end], "\n"))
+		keys := simpleKeys("enter", "settings", "esc", "back to tree", "q", "quit")
+		if len(lines) > h {
+			b.WriteString("\n" + dimStyle.Render(fmt.Sprintf("— lines %d–%d of %d —", e.errOff+1, end, len(lines))))
+			keys = append(simpleKeys("↑↓/pgup/pgdn", "scroll"), keys...)
+		}
+		return m.frame("Export failed", b.String(), keys)
 	case e.done:
 		b.WriteString(okStyle.Render("✓ Export complete") + "\n\n")
 		for _, o := range e.result.Outputs {
 			b.WriteString("   " + titleStyle.Render(o) + "\n")
+		}
+		if e.result.LogPath != "" {
+			b.WriteString("\n" + dimStyle.Render("Build log: "+e.result.LogPath) + "\n")
 		}
 		if len(e.result.Warnings) > 0 {
 			b.WriteString("\n" + warnStyle.Render("Warnings:") + "\n")
@@ -200,4 +235,20 @@ func (m Model) wrap(bullet, text string) string {
 		}
 	}
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// wrapLines wraps text to the body width, hard-breaking long paths, so tool
+// output is never cut off at the terminal edge.
+func (m Model) wrapLines(text string) []string {
+	w := max(m.width-6, 20)
+	var out []string
+	for _, l := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+		for len([]rune(l)) > w {
+			r := []rune(l)
+			out = append(out, string(r[:w]))
+			l = string(r[w:])
+		}
+		out = append(out, l)
+	}
+	return out
 }

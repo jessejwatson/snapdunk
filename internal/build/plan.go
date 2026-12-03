@@ -15,22 +15,66 @@ type Item struct {
 	Src       string // live path read from
 	Dest      string // absolute install path (mirrored under the stage root)
 	IsDir     bool
-	Recursive bool // copy the whole directory (manual adds, Build-from-.app)
+	Recursive bool // copy the whole directory (app bundles, manual adds)
 	Perm      tree.Effective
 	// PermDeep applies Perm to everything inside a recursively copied folder,
 	// because a recursive permission edit covers items that have no node.
 	PermDeep bool
+	// PermOnly items are not copied (an enclosing bundle already was); only
+	// their permission edits are applied to the staged copy.
+	PermOnly bool
 }
 
 // Plan is the ordered payload (parents before children).
 type Plan struct {
 	Items []Item
+	// Notes are informational warnings produced while planning.
+	Notes []string
+}
+
+// isBundle reports whether n is an application bundle directory.
+func isBundle(n *tree.Node) bool {
+	return n.IsDir() && strings.HasSuffix(n.Name, ".app")
+}
+
+// outerBundle returns the outermost .app at or above n, or nil.
+func outerBundle(n *tree.Node) *tree.Node {
+	var b *tree.Node
+	for x := n; x != nil; x = x.Parent {
+		if isBundle(x) {
+			b = x
+		}
+	}
+	return b
+}
+
+func hasRecursivePerm(n *tree.Node) bool {
+	for x := n; x != nil; x = x.Parent {
+		if x.Perm != nil && x.Perm.Recursive {
+			return true
+		}
+	}
+	return false
 }
 
 // PlanFromTree collects the included nodes of a curated tree.
+//
+// App bundles are packaged whole: if anything inside a .app is selected, the
+// entire bundle is copied from disk, because a bundle missing its
+// Info.plist or executable is invalid (pkgbuild rejects it, and Installer
+// would leave a broken app). Permission edits on nodes inside the bundle are
+// still applied, as PermOnly items after the bundle copy.
 func PlanFromTree(root *tree.Node) Plan {
 	var p Plan
+	done := map[*tree.Node]bool{}
 	for _, n := range root.Selected() {
+		if b := outerBundle(n); b != nil {
+			if !done[b] {
+				done[b] = true
+				p.addBundle(b)
+			}
+			continue
+		}
 		it := Item{
 			Src:       n.SourcePath(),
 			Dest:      n.Path,
@@ -39,16 +83,46 @@ func PlanFromTree(root *tree.Node) Plan {
 			Perm:      n.Resolve(),
 		}
 		if it.Recursive {
-			for x := n; x != nil; x = x.Parent {
-				if x.Perm != nil && x.Perm.Recursive {
-					it.PermDeep = true
-					break
-				}
-			}
+			it.PermDeep = hasRecursivePerm(n)
 		}
 		p.Items = append(p.Items, it)
 	}
 	return p
+}
+
+func (p *Plan) addBundle(b *tree.Node) {
+	p.Items = append(p.Items, Item{
+		Src:       b.SourcePath(),
+		Dest:      b.Path,
+		IsDir:     true,
+		Recursive: true,
+		Perm:      b.Resolve(),
+		PermDeep:  hasRecursivePerm(b),
+	})
+	unticked := 0
+	for _, c := range b.Children {
+		c.Walk(func(x *tree.Node) bool {
+			if x.Selectable() && !x.Included {
+				unticked++
+			}
+			if x.Perm != nil && !x.Perm.Empty() {
+				p.Items = append(p.Items, Item{
+					Src:       x.SourcePath(),
+					Dest:      x.Path,
+					IsDir:     x.IsDir(),
+					Recursive: x.IsDir() && x.Perm.Recursive,
+					Perm:      x.Resolve(),
+					PermDeep:  x.IsDir() && x.Perm.Recursive,
+					PermOnly:  true,
+				})
+			}
+			return true
+		})
+	}
+	if unticked > 0 {
+		p.Notes = append(p.Notes, fmt.Sprintf(
+			"%s is packaged whole (app bundles can't be split), so %d unticked item(s) inside it are included.", b.Name, unticked))
+	}
 }
 
 // Summary describes what an export will contain.
@@ -78,6 +152,9 @@ func Summarize(p Plan, s Settings, isRoot bool) Summary {
 		if it.Perm.Owner != "" || it.Perm.Group != "" {
 			ownerEdits = true
 		}
+		if it.PermOnly {
+			continue // counted with its bundle
+		}
 		if strings.HasPrefix(it.Dest, "/Users/") {
 			users = append(users, it.Dest)
 		}
@@ -100,6 +177,7 @@ func Summarize(p Plan, s Settings, isRoot bool) Summary {
 		add(info)
 	}
 	w := &sum.Warnings
+	*w = append(*w, p.Notes...)
 	if s.PayloadFree {
 		*w = append(*w, "Payload-free: only the scripts are packaged; the selected files are ignored.")
 	} else if len(p.Items) == 0 {

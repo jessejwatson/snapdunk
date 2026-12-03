@@ -15,6 +15,8 @@ import (
 // Stager copies payload items into a staging root that mirrors absolute paths.
 type Stager struct {
 	Runner Runner
+	// Log receives command lines and tool output (optional).
+	Log func(string)
 	// UseDitto copies with /usr/bin/ditto, which preserves extended
 	// attributes, ACLs and resource forks. True on macOS.
 	UseDitto bool
@@ -22,6 +24,12 @@ type Stager struct {
 	IsRoot bool
 	// Warn receives non-fatal problems.
 	Warn func(string)
+}
+
+func (s Stager) logf(l string) {
+	if s.Log != nil {
+		s.Log(l)
+	}
 }
 
 func (s Stager) warn(format string, a ...any) {
@@ -42,6 +50,9 @@ func (s Stager) Stage(ctx context.Context, p Plan, stageRoot string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if it.PermOnly {
+			continue // already copied as part of an enclosing bundle
+		}
 		info, err := os.Lstat(it.Src)
 		if err != nil {
 			s.warn("skipped %s: %v", it.Src, err)
@@ -58,7 +69,7 @@ func (s Stager) Stage(ctx context.Context, p Plan, stageRoot string) error {
 			}
 			s.copyMeta(info, dst)
 		case s.UseDitto && !(info.Mode()&fs.ModeSymlink != 0):
-			if err := s.Runner.Run(ctx, "ditto", it.Src, dst); err != nil {
+			if err := runLogged(ctx, s.Runner, s.logf, "ditto", it.Src, dst); err != nil {
 				return err
 			}
 		default:

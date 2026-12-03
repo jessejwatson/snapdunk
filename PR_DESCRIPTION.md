@@ -16,8 +16,10 @@ make trial-install
 #    Back in the TUI press Enter, then: curate the tree → n (settings) → Enter (summary) → Enter (export).
 #    The .pkg lands on ~/Desktop. Inspect it with: pkgutil --payload-files ~/Desktop/<Name>-1.0.pkg
 
-# 2) headless smoke export of testdata/fixture to .pkg + .dmg (macOS)
+# 2) headless checks (macOS): fixture export, and the trial flow without the TUI
 make smoke
+make trial-headless                  # scan → simulated install → scan → export → verify payload
+make trial-headless NO_INFOPLIST=1   # same, with a malformed app (exports with a warning)
 
 # 3) real run against the live system
 sudo ./bin/snapdunk
@@ -51,6 +53,22 @@ Also included:
 - `.github/workflows/ci.yml`: vet and race tests on ubuntu-latest and macos-latest. macOS also runs `make smoke`, a `.pkg` + `.dmg` export of `testdata/fixture`, checked with `pkgutil`/`hdiutil`.
 - `.goreleaser.yaml`: darwin amd64 and arm64 on GitHub releases. The `brews` section targets `jessejwatson/homebrew-tap` with `skip_upload: true`, so the formula is generated into `dist/` for you to copy into the tap. The README covers install (`brew install jessejwatson/tap/snapdunk`) and has a Releasing section.
 
+## Fix: trial-flow export failed on macOS
+
+`make smoke` passed, but exporting from the `make trial` TUI flow failed in `pkgbuild` with `Path ".../root/private/tmp/snapdunk-trial/Applications/Trial.app" ...`.
+
+- **Root cause:** `make trial-install` created a fake `Trial.app` with no `Contents/Info.plist`. Export still listed it in the pkgbuild component plist (to set `BundleIsRelocatable=false`), and pkgbuild rejects a component entry that isn't a real bundle.
+- **Why smoke passed:** the fixture's `Hello.app` has an `Info.plist`. Both flows use the same plan and export code; only the input differed.
+- **Not the cause:** the `/tmp` vs `/private/tmp` mismatch. Scan roots are already resolved, and the component plist uses root-relative paths.
+
+Fixes:
+1. Only bundles with a staged `Contents/Info.plist` go into the component plist. Others are packaged as plain files, with a warning.
+2. App bundles are packaged whole: selecting anything inside a `.app` (for example, only a modified binary) copies the whole bundle. Permission edits on items inside it still apply. Without this, a "New & modified" diff of an updated app would produce a partial, invalid bundle.
+3. `make trial-install` now creates a proper minimal `Info.plist`. `NO_INFOPLIST=1` keeps the malformed case available for testing.
+4. Error output is never truncated. The TUI wraps it and lets you scroll, shows the log path, and writes every command plus its full output to `<output folder>/snapdunk-build.log`.
+5. The staging temp dir is resolved with `EvalSymlinks` (`/var` → `/private/var`), so all paths given to the tools are canonical.
+6. Added `snapdunk snapshot` and `snapdunk export --baseline` to run the TUI's exact before/after flow headlessly. CI on macOS now runs `make trial-headless`, with and without `Info.plist`, and checks the pkg payload.
+
 ## Tests
 
 Unit tests cover:
@@ -58,6 +76,7 @@ Unit tests cover:
 - exclusion matching
 - tree cascade and filter
 - permission propagation, both resolution and staged modes
+- the trial regressions: an app with no Info.plist is left out of the component plist, bundles are packaged whole, and the build log is written untruncated on failure
 - argument construction for pkgbuild, productbuild, productsign and hdiutil, plus the full export command sequence through a fake runner
 
 No Apple tool is executed in tests. `go build`, `go vet` and `go test -race` pass on Linux.

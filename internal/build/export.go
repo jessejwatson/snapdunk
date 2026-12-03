@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/jessejwatson/snapdunk/internal/config"
 )
@@ -26,7 +27,13 @@ type Result struct {
 	Outputs  []string
 	Warnings []string
 	StageDir string
+	// LogPath is the full build log (<output dir>/snapdunk-build.log); it is
+	// set even when the export fails.
+	LogPath string
 }
+
+// LogName is the build log written next to the artefacts.
+const LogName = "snapdunk-build.log"
 
 // OutputPaths returns the artefact paths an export with s would write.
 func OutputPaths(s Settings) (pkg, dmg string) {
@@ -75,9 +82,36 @@ func (x Exporter) Export(ctx context.Context, p Plan, s Settings) (res Result, e
 		return res, err
 	}
 
+	// Full, untruncated log of every command and its output.
+	res.LogPath = filepath.Join(s.OutputDir, LogName)
+	lf, err := os.Create(res.LogPath)
+	if err != nil {
+		return res, fmt.Errorf("create build log: %w", err)
+	}
+	config.ChownToInvoker(res.LogPath)
+	defer lf.Close()
+	userLog := x.Log
+	x.Log = func(l string) {
+		fmt.Fprintln(lf, l)
+		if userLog != nil {
+			userLog(l)
+		}
+	}
+	x.log("snapdunk build log — %s %s (%s), %s", s.Name, s.Version, s.Identifier, time.Now().Format(time.RFC3339))
+	defer func() {
+		if err != nil {
+			fmt.Fprintf(lf, "\nEXPORT FAILED:\n%v\n", err)
+		}
+	}()
+
 	tmp, err := os.MkdirTemp("", "snapdunk-build-")
 	if err != nil {
 		return res, err
+	}
+	// Resolve /var → /private/var (macOS) so every path we hand to the tools
+	// is canonical and consistent with the resolved scan roots.
+	if real, rerr := filepath.EvalSymlinks(tmp); rerr == nil {
+		tmp = real
 	}
 	res.StageDir = tmp
 	if !x.KeepStage {
@@ -90,6 +124,7 @@ func (x Exporter) Export(ctx context.Context, p Plan, s Settings) (res Result, e
 
 	st := Stager{
 		Runner:   x.Runner,
+		Log:      x.Log,
 		UseDitto: goos == "darwin",
 		IsRoot:   x.IsRoot,
 		Warn:     func(w string) { res.Warnings = append(res.Warnings, w); x.log("warning: %s", w) },
@@ -109,7 +144,7 @@ func (x Exporter) Export(ctx context.Context, p Plan, s Settings) (res Result, e
 				args = []string{"-dr", "com.apple.quarantine", path}
 			}
 			// xattr exits non-zero when the attribute is absent; that is fine.
-			_ = x.Runner.Run(ctx, "xattr", args...)
+			_ = runLogged(ctx, x.Runner, x.Log, "xattr", args...)
 			return nil
 		}
 		if err := st.ApplyPerms(ctx, p, stage, strip); err != nil {
@@ -118,7 +153,7 @@ func (x Exporter) Export(ctx context.Context, p Plan, s Settings) (res Result, e
 	}
 
 	if pkgOut != "" {
-		if err := x.buildPKG(ctx, s, tmp, stage, pkgOut); err != nil {
+		if err := x.buildPKG(ctx, s, tmp, stage, pkgOut, &res.Warnings); err != nil {
 			return res, err
 		}
 		config.ChownToInvoker(pkgOut)
@@ -126,7 +161,7 @@ func (x Exporter) Export(ctx context.Context, p Plan, s Settings) (res Result, e
 	}
 	if dmgOut != "" {
 		x.log("Creating disk image")
-		if err := x.Runner.Run(ctx, "hdiutil", HdiutilArgs(s.Name, stage, dmgOut)...); err != nil {
+		if err := runLogged(ctx, x.Runner, x.Log, "hdiutil", HdiutilArgs(s.Name, stage, dmgOut)...); err != nil {
 			return res, err
 		}
 		config.ChownToInvoker(dmgOut)
@@ -135,7 +170,7 @@ func (x Exporter) Export(ctx context.Context, p Plan, s Settings) (res Result, e
 	return res, nil
 }
 
-func (x Exporter) buildPKG(ctx context.Context, s Settings, tmp, stage, out string) error {
+func (x Exporter) buildPKG(ctx context.Context, s Settings, tmp, stage, out string, warnings *[]string) error {
 	o := PkgbuildOptions{
 		Root:           stage,
 		Identifier:     s.Identifier,
@@ -161,9 +196,15 @@ func (x Exporter) buildPKG(ctx context.Context, s Settings, tmp, stage, out stri
 		o.ScriptsDir = dir
 	}
 	if !s.PayloadFree {
-		apps, err := FindApps(stage)
+		found, err := FindApps(stage)
 		if err != nil {
 			return err
+		}
+		apps, invalid := SplitValidApps(stage, found)
+		for _, a := range invalid {
+			w := fmt.Sprintf("/%s has no Contents/Info.plist, so it is not a valid app bundle; it is packaged as plain files and left out of the component plist", a)
+			*warnings = append(*warnings, w)
+			x.log("warning: %s", w)
 		}
 		if len(apps) > 0 {
 			o.ComponentPlist = filepath.Join(tmp, "component.plist")
@@ -174,7 +215,7 @@ func (x Exporter) buildPKG(ctx context.Context, s Settings, tmp, stage, out stri
 		}
 	}
 	x.log("Building component package")
-	if err := x.Runner.Run(ctx, "pkgbuild", PkgbuildArgs(o)...); err != nil {
+	if err := runLogged(ctx, x.Runner, x.Log, "pkgbuild", PkgbuildArgs(o)...); err != nil {
 		return err
 	}
 	product := out
@@ -185,12 +226,12 @@ func (x Exporter) buildPKG(ctx context.Context, s Settings, tmp, stage, out stri
 		return err
 	}
 	x.log("Building product archive")
-	if err := x.Runner.Run(ctx, "productbuild", ProductbuildArgs(s.Identifier, s.Version, o.Output, product)...); err != nil {
+	if err := runLogged(ctx, x.Runner, x.Log, "productbuild", ProductbuildArgs(s.Identifier, s.Version, o.Output, product)...); err != nil {
 		return err
 	}
 	if s.SigningIdentity != "" {
 		x.log("Signing with %q", s.SigningIdentity)
-		if err := x.Runner.Run(ctx, "productsign", ProductsignArgs(s.SigningIdentity, product, out)...); err != nil {
+		if err := runLogged(ctx, x.Runner, x.Log, "productsign", ProductsignArgs(s.SigningIdentity, product, out)...); err != nil {
 			return err
 		}
 	}

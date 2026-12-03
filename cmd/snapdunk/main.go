@@ -23,12 +23,16 @@ func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "export" {
+	if len(os.Args) > 1 && (os.Args[1] == "export" || os.Args[1] == "snapshot") {
 		cfg, err := config.Load()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "snapdunk: warning:", err)
 		}
-		if err := runExport(os.Args[2:], cfg); err != nil {
+		run := runExport
+		if os.Args[1] == "snapshot" {
+			run = runSnapshot
+		}
+		if err := run(os.Args[2:], cfg); err != nil {
 			exitErr(err)
 		}
 		return
@@ -69,8 +73,11 @@ func usage() {
 
 Usage:
   snapdunk [--root DIR]...            open the full-screen TUI
-  snapdunk export --root DIR [flags]  package DIR's contents without the TUI
-                                      (run "snapdunk export -h" for flags)
+  snapdunk snapshot --root DIR --out FILE
+                                      take a baseline snapshot without the TUI
+  snapdunk export --root DIR [--baseline FILE] [flags]
+                                      package DIR's changes (or contents) without
+                                      the TUI (run "snapdunk export -h" for flags)
   snapdunk --version
 
 Flags:
