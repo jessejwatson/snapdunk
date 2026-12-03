@@ -1,0 +1,54 @@
+# GoReleaser config. Placeholders: replace OWNER (GitHub user/org) and the
+# tap repository name once they are decided. Release with:
+#   git tag v0.1.0 && git push --tags && goreleaser release --clean
+version: 2
+
+project_name: snapdunk
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: snapdunk
+    main: ./cmd/snapdunk
+    binary: snapdunk
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w
+      - -X github.com/OWNER/snapdunk/internal/version.Version={{.Version}}
+      - -X github.com/OWNER/snapdunk/internal/version.Commit={{.ShortCommit}}
+      - -X github.com/OWNER/snapdunk/internal/version.Date={{.Date}}
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:"]
+
+brews:
+  - name: snapdunk
+    repository:
+      owner: OWNER                 # placeholder
+      name: homebrew-tap           # placeholder
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    homepage: https://github.com/OWNER/snapdunk
+    description: Snapshot an install and package the changes as a macOS .pkg or .dmg
+    license: ""                    # TODO: choose a license
+    install: |
+      bin.install "snapdunk"
+    test: |
+      system "#{bin}/snapdunk", "--version"

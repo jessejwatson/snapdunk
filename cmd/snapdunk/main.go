@@ -23,6 +23,17 @@ func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "export" {
+		cfg, err := config.Load()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "snapdunk: warning:", err)
+		}
+		if err := runExport(os.Args[2:], cfg); err != nil {
+			exitErr(err)
+		}
+		return
+	}
+
 	var roots multiFlag
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Var(&roots, "root", "scan this directory instead of the configured roots (repeatable); no sudo needed")
@@ -49,8 +60,7 @@ func main() {
 
 	p := tea.NewProgram(tui.New(opts), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "snapdunk:", err)
-		os.Exit(1)
+		exitErr(err)
 	}
 }
 
@@ -58,7 +68,9 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `snapdunk — snapshot an install and package it as .pkg/.dmg
 
 Usage:
-  snapdunk [--root DIR]...      open the full-screen TUI
+  snapdunk [--root DIR]...            open the full-screen TUI
+  snapdunk export --root DIR [flags]  package DIR's contents without the TUI
+                                      (run "snapdunk export -h" for flags)
   snapdunk --version
 
 Flags:

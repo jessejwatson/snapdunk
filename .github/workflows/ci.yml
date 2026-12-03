@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
+
+      - name: Build
+        run: make build && ./bin/snapdunk --version
+
+      - name: Smoke export (.pkg + .dmg)
+        if: runner.os == 'macOS'
+        run: |
+          # hdiutil is occasionally flaky on hosted runners ("Resource busy"); retry.
+          for i in 1 2 3; do make smoke && exit 0; echo "retrying ($i)"; sleep 5; done
+          exit 1
+
+      - name: Upload smoke artefacts
+        if: runner.os == 'macOS' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-export
+          path: /tmp/snapdunk-smoke/
+          if-no-files-found: ignore

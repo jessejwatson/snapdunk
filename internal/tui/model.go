@@ -223,8 +223,16 @@ func (m Model) View() string {
 // helpKeys adapts a flat binding list to help.KeyMap.
 type helpKeys []key.Binding
 
-func (h helpKeys) ShortHelp() []key.Binding  { return h }
-func (h helpKeys) FullHelp() [][]key.Binding { return [][]key.Binding{h} }
+func (h helpKeys) ShortHelp() []key.Binding { return h }
+
+// FullHelp splits the bindings into columns of three for narrow terminals.
+func (h helpKeys) FullHelp() [][]key.Binding {
+	var cols [][]key.Binding
+	for i := 0; i < len(h); i += 3 {
+		cols = append(cols, h[i:min(i+3, len(h))])
+	}
+	return cols
+}
 
 // simpleKeys builds help entries from key/description pairs.
 func simpleKeys(pairs ...string) helpKeys {
@@ -235,8 +243,15 @@ func simpleKeys(pairs ...string) helpKeys {
 	return out
 }
 
-// bodyHeight is the number of lines available between header and footer.
-func (m Model) bodyHeight() int { return max(m.height-4, 5) }
+// bodyHeight is the number of lines available between header and footer
+// (the footer wraps to three lines on narrow terminals).
+func (m Model) bodyHeight() int {
+	foot := 1
+	if m.width < 150 {
+		foot = 3
+	}
+	return max(m.height-2-foot, 5)
+}
 
 // frame wraps body with the coloured header and the key-help footer, padding
 // the body so the footer sits on the last line of the terminal.
@@ -255,7 +270,13 @@ func (m Model) frame(title, body string, km help.KeyMap) string {
 	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
 	header := left + headerFill.Render(strings.Repeat(" ", max(gap, 0))) + right
 
-	foot := m.help.View(km)
+	hm := m.help
+	hm.Width = 0 // measure untruncated
+	foot := hm.View(km)
+	if lipgloss.Width(foot) > w-2 {
+		hm.ShowAll = true
+		foot = hm.View(km)
+	}
 	if m.flash != "" {
 		foot = warnStyle.Render(m.flash) + "  " + foot
 	}
@@ -264,6 +285,9 @@ func (m Model) frame(title, body string, km help.KeyMap) string {
 	bodyH := m.height - lipgloss.Height(header) - lipgloss.Height(footer)
 	if h := lipgloss.Height(body); bodyH > h {
 		body += strings.Repeat("\n", bodyH-h)
+	} else if h > bodyH && bodyH > 0 {
+		// Never push the header off screen: clip the body to the space left.
+		body = strings.Join(strings.Split(body, "\n")[:bodyH], "\n")
 	}
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
 }
