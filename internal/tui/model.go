@@ -55,6 +55,7 @@ type Model struct {
 	before  *snapshot.Snapshot
 	after   *snapshot.Snapshot
 	changes []snapshot.Change
+	tv      treeState
 
 	flash string // one-line status message
 	err   error
@@ -133,8 +134,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // updateInputs forwards non-key messages (cursor blink etc.) to focused inputs.
 func (m Model) updateInputs(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
-	if m.scr == scrName {
+	switch {
+	case m.scr == scrName:
 		m.name, cmd = m.name.Update(msg)
+	case m.scr == scrDiff && m.tv.input != inputNone:
+		m.tv.ti, cmd = m.tv.ti.Update(msg)
 	}
 	return m, cmd
 }
