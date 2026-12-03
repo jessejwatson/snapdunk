@@ -282,6 +282,9 @@ func (m Model) viewPerms() string {
 		fmt.Fprintf(&b, "%s %s\n", check(p.recursive), label(pfRecursive, "Apply to enclosed items"))
 	}
 	fmt.Fprintf(&b, "%s %s\n", check(p.quar), label(pfQuarantine, "Strip com.apple.quarantine"))
+	if _, _, ok := m.tv.root.UserHomeOf(n); ok {
+		b.WriteString("\n" + warnStyle.Render("User home item: owner/group are ignored. Each copy is owned by its target user at install time; the mode still applies."))
+	}
 	b.WriteString("\n" + dimStyle.Render("Leave owner/group blank to keep them. Space toggles; type octal in Mode."))
 	if p.err != "" {
 		b.WriteString("\n\n" + errStyle.Render(p.err))
