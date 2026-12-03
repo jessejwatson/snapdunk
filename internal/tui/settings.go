@@ -276,10 +276,11 @@ func (m Model) viewSettings() string {
 }
 
 func padRight(s string, n int) string {
-	if len(s) >= n {
+	w := len([]rune(s))
+	if w >= n {
 		return s
 	}
-	return s + strings.Repeat(" ", n-len(s))
+	return s + strings.Repeat(" ", n-w)
 }
 
 func isHomeField(f int) bool { return f >= sfHomeConsole && f <= sfHomeTemplate }
