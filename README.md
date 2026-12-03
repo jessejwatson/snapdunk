@@ -200,3 +200,7 @@ brew audit --strict jessejwatson/tap/snapdunk
 
 - **Pre-release tags** (with a `-`, e.g. `v0.2.0-rc1`) are skipped by the workflow.
 - **Manual fallback** (e.g. the workflow failed): run `make formula VERSION=vX.Y.Z` and commit `dist/snapdunk.rb` to the tap as `Formula/snapdunk.rb`.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Jesse Watson.

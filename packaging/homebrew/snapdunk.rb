@@ -11,8 +11,7 @@ class Snapdunk < Formula
   homepage "https://github.com/jessejwatson/snapdunk"
   url "https://github.com/jessejwatson/snapdunk/archive/refs/tags/@@TAG@@.tar.gz"
   sha256 "@@SHA256@@"
-  # TODO: no LICENSE file in the repository yet. Add one, then declare it here
-  # (e.g. `license "MIT"`); `brew audit --strict` flags a missing license.
+  license "MIT"
 
   livecheck do
     url :stable

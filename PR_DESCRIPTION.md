@@ -6,6 +6,7 @@
 
 - **`packaging/homebrew/snapdunk.rb`**: the formula template.
   - `url` is the GitHub tag tarball, plus `sha256`.
+  - `license "MIT"`.
   - `depends_on "go" => :build` and `depends_on :macos`.
   - Builds with `std_go_args(ldflags:)` and `-X github.com/jessejwatson/snapdunk/internal/version.Version=#{version}`.
   - `livecheck` uses `url :stable`, `strategy :git` and a v-tag regex.
@@ -26,6 +27,7 @@
     - `create-pullrequest: false` and `create-branch: false`, so it commits directly to the tap's default branch
     - `COMMITTER_TOKEN` from secret `TAP_GITHUB_TOKEN`
   - `.forgejo/workflows/ci.yaml` is untouched.
+- **License**: MIT. The new `LICENSE` file reads "Copyright (c) 2026 Jesse Watson", the formula declares `license "MIT"`, and the README has a License section.
 - **Removed** `.goreleaser.yaml` and all goreleaser docs.
 - **README**: new Install section and a rewritten Releasing section (how releases flow, one-time setup, each release, manual fallback).
 
@@ -88,7 +90,6 @@ brew install jessejwatson/tap/snapdunk && brew test snapdunk && brew audit --str
 
 ### Unverified / known gaps
 
-- **No LICENSE in the repo.** The formula has a `# TODO` comment instead of a `license` line, so `brew audit --strict` will flag it. Add a LICENSE, then add `license "<SPDX>"` to the template and the tap formula.
 - **Homebrew itself was not run**: no `brew install`, `brew audit` or `brew style` (no macOS or Homebrew in the sandbox). Run the brew commands above after seeding.
 - **Action inputs**: checked against the action's README and `action.yml` (v4.2 is the latest tag). One thing is untested: whether a *fine-grained* token is enough. The action's docs recommend a classic token with `repo` + `workflow` scopes. Fine-grained Contents read/write should cover editing `Formula/snapdunk.rb`, and `create-pullrequest`/`create-branch: false` stop it from trying to fork. If the first run reports a permissions error, switch `TAP_GITHUB_TOKEN` to a classic token with `repo` scope.
 - **Forgejo ignoring `.github/workflows`** relies on Forgejo reading `.forgejo/workflows` when that folder exists. The `github.server_url` guard covers it either way.
