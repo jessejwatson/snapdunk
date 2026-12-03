@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/OWNER/snapdunk/internal/snapshot"
-	"github.com/OWNER/snapdunk/internal/tree"
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
+	"github.com/jessejwatson/snapdunk/internal/tree"
 )
 
 func TestRoundTrip(t *testing.T) {

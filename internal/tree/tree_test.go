@@ -4,7 +4,7 @@ import (
 	"io/fs"
 	"testing"
 
-	"github.com/OWNER/snapdunk/internal/snapshot"
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
 )
 
 func ch(k snapshot.Kind, p string, dir bool) snapshot.Change {

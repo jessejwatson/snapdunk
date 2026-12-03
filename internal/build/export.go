@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/OWNER/snapdunk/internal/config"
+	"github.com/jessejwatson/snapdunk/internal/config"
 )
 
 // Exporter runs a full export: stage → permissions → pkg and/or dmg.

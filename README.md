@@ -10,7 +10,7 @@ A full-screen, keyboard-driven terminal app for macOS that does what Jamf Compos
 
 snapdunk calls Apple's own tools for packaging. It does not write package formats itself.
 
-> Status: prototype. The Go module path and Homebrew tap are placeholders (`github.com/OWNER/snapdunk`, `OWNER/homebrew-tap`).
+> Status: prototype. Not yet released; the Homebrew install below works once the first release is published to the tap.
 
 ## Install
 
@@ -19,17 +19,17 @@ snapdunk calls Apple's own tools for packaging. It does not write package format
 Requires Go 1.24+ and macOS for exporting. Everything else also runs on Linux.
 
 ```sh
-git clone https://github.com/OWNER/snapdunk.git
+git clone https://github.com/jessejwatson/snapdunk.git
 cd snapdunk
 make build                   # → ./bin/snapdunk
 ./bin/snapdunk --version
 sudo install -m 755 bin/snapdunk /usr/local/bin/snapdunk   # optional
 ```
 
-### Homebrew (once the tap exists)
+### Homebrew (after the first release)
 
 ```sh
-brew install OWNER/tap/snapdunk
+brew install jessejwatson/tap/snapdunk
 ```
 
 ## Test it locally
@@ -146,4 +146,16 @@ testdata/fixture    tiny tree used by the CI smoke export
 
 CI (`.github/workflows/ci.yml`) runs vet and tests on Ubuntu and macOS. On macOS it also runs `make smoke`, which exports `testdata/fixture` to a `.pkg` and a `.dmg`.
 
-Releases use GoReleaser (`.goreleaser.yaml`): darwin amd64 and arm64, plus a Homebrew formula pushed to the tap. Fill in the `OWNER` placeholders first.
+## Releasing
+
+Releases use GoReleaser (`.goreleaser.yaml`). It builds darwin amd64 and arm64, publishes a GitHub release on `jessejwatson/snapdunk`, and generates the Homebrew formula **without uploading it** (`skip_upload: true`).
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+GITHUB_TOKEN=... goreleaser release --clean
+# copy the generated formula into the tap repo (github.com/jessejwatson/homebrew-tap)
+cp dist/homebrew/Formula/snapdunk.rb ../homebrew-tap/Formula/snapdunk.rb
+cd ../homebrew-tap && git add Formula/snapdunk.rb && git commit -m "snapdunk v0.1.0" && git push
+```
+
+After that, `brew install jessejwatson/tap/snapdunk` installs the release.

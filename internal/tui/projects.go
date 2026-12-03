@@ -7,10 +7,10 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/OWNER/snapdunk/internal/config"
-	"github.com/OWNER/snapdunk/internal/project"
-	"github.com/OWNER/snapdunk/internal/snapshot"
-	"github.com/OWNER/snapdunk/internal/tree"
+	"github.com/jessejwatson/snapdunk/internal/config"
+	"github.com/jessejwatson/snapdunk/internal/project"
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
+	"github.com/jessejwatson/snapdunk/internal/tree"
 )
 
 // saveProject persists settings and tree choices. Errors surface as a flash.

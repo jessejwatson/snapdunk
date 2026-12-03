@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/OWNER/snapdunk/internal/snapshot"
-	"github.com/OWNER/snapdunk/internal/tree"
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
+	"github.com/jessejwatson/snapdunk/internal/tree"
 )
 
 // fakeRunner records commands instead of executing them.

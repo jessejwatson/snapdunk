@@ -9,8 +9,8 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/OWNER/snapdunk/internal/build"
-	"github.com/OWNER/snapdunk/internal/config"
+	"github.com/jessejwatson/snapdunk/internal/build"
+	"github.com/jessejwatson/snapdunk/internal/config"
 )
 
 const (

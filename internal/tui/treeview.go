@@ -9,9 +9,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/OWNER/snapdunk/internal/config"
-	"github.com/OWNER/snapdunk/internal/snapshot"
-	"github.com/OWNER/snapdunk/internal/tree"
+	"github.com/jessejwatson/snapdunk/internal/config"
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
+	"github.com/jessejwatson/snapdunk/internal/tree"
 )
 
 type inputMode int

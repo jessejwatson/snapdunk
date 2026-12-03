@@ -9,8 +9,8 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/OWNER/snapdunk/internal/config"
-	"github.com/OWNER/snapdunk/internal/snapshot"
+	"github.com/jessejwatson/snapdunk/internal/config"
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
 )
 
 // scanner drives one background scan and renders a spinner with a live count.

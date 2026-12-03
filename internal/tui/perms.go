@@ -9,8 +9,8 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/OWNER/snapdunk/internal/snapshot"
-	"github.com/OWNER/snapdunk/internal/tree"
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
+	"github.com/jessejwatson/snapdunk/internal/tree"
 )
 
 // Field indices on the permissions screen.

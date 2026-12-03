@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/OWNER/snapdunk/internal/build"
-	"github.com/OWNER/snapdunk/internal/config"
-	"github.com/OWNER/snapdunk/internal/snapshot"
-	"github.com/OWNER/snapdunk/internal/tree"
+	"github.com/jessejwatson/snapdunk/internal/build"
+	"github.com/jessejwatson/snapdunk/internal/config"
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
+	"github.com/jessejwatson/snapdunk/internal/tree"
 )
 
 // runExport implements `snapdunk export`: package everything under --root

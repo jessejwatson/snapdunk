@@ -8,8 +8,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/OWNER/snapdunk/internal/project"
-	"github.com/OWNER/snapdunk/internal/snapshot"
+	"github.com/jessejwatson/snapdunk/internal/project"
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
 )
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._ -]*$`)

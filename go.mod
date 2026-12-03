@@ -1,4 +1,4 @@
-module github.com/OWNER/snapdunk
+module github.com/jessejwatson/snapdunk
 
 go 1.24.2
 

@@ -10,8 +10,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/OWNER/snapdunk/internal/build"
-	"github.com/OWNER/snapdunk/internal/config"
+	"github.com/jessejwatson/snapdunk/internal/build"
+	"github.com/jessejwatson/snapdunk/internal/config"
 )
 
 // exportState tracks the summary → exporting → done screens.

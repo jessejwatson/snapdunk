@@ -11,9 +11,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/OWNER/snapdunk/internal/config"
-	"github.com/OWNER/snapdunk/internal/tui"
-	"github.com/OWNER/snapdunk/internal/version"
+	"github.com/jessejwatson/snapdunk/internal/config"
+	"github.com/jessejwatson/snapdunk/internal/tui"
+	"github.com/jessejwatson/snapdunk/internal/version"
 )
 
 // multiFlag collects a repeatable string flag.

@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/OWNER/snapdunk/internal/snapshot"
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
 )
 
 // Node is one path in the tree. Nodes that only exist to connect a change to

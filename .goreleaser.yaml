@@ -1,6 +1,6 @@
-# GoReleaser config. Placeholders: replace OWNER (GitHub user/org) and the
-# tap repository name once they are decided. Release with:
-#   git tag v0.1.0 && git push --tags && goreleaser release --clean
+# GoReleaser config: GitHub release on jessejwatson/snapdunk; the Homebrew
+# formula is generated into dist/ (skip_upload) and copied into
+# github.com/jessejwatson/homebrew-tap by hand. See README "Releasing".
 version: 2
 
 project_name: snapdunk
@@ -19,9 +19,9 @@ builds:
     goarch: [amd64, arm64]
     ldflags:
       - -s -w
-      - -X github.com/OWNER/snapdunk/internal/version.Version={{.Version}}
-      - -X github.com/OWNER/snapdunk/internal/version.Commit={{.ShortCommit}}
-      - -X github.com/OWNER/snapdunk/internal/version.Date={{.Date}}
+      - -X github.com/jessejwatson/snapdunk/internal/version.Version={{.Version}}
+      - -X github.com/jessejwatson/snapdunk/internal/version.Commit={{.ShortCommit}}
+      - -X github.com/jessejwatson/snapdunk/internal/version.Date={{.Date}}
 
 archives:
   - id: default
@@ -41,11 +41,11 @@ changelog:
 brews:
   - name: snapdunk
     repository:
-      owner: OWNER                 # placeholder
-      name: homebrew-tap           # placeholder
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+      owner: jessejwatson
+      name: homebrew-tap
+    skip_upload: true              # formula lands in dist/; copy it into the tap manually
     directory: Formula
-    homepage: https://github.com/OWNER/snapdunk
+    homepage: https://github.com/jessejwatson/snapdunk
     description: Snapshot an install and package the changes as a macOS .pkg or .dmg
     license: ""                    # TODO: choose a license
     install: |
