@@ -267,7 +267,7 @@ func TestExportUserHome(t *testing.T) {
 	plan := PlanFromTree(root)
 	sum := Summarize(plan, s, false)
 	if len(sum.Info) != 4 || !strings.Contains(sum.Info[0], "2 file(s) in user home folders → the user logged in at install time") ||
-		sum.Info[1] != ConsoleUserNote || sum.Info[2] != NotTransactionalNote ||
+		sum.Info[1] != ConsoleUserNote+ConsoleUserHint || sum.Info[2] != NotTransactionalNote ||
 		!strings.Contains(sum.Info[3], "Fill existing users") {
 		t.Errorf("summary info = %q", sum.Info)
 	}

@@ -196,6 +196,9 @@ func (m Model) viewSummary() string {
 			scripts = append(scripts, n)
 		}
 	}
+	if e.plan.HasUserHome() && m.pkg.Format.WantsPKG() && !m.pkg.PayloadFree {
+		scripts = append(scripts, "generated user-home preinstall/postinstall")
+	}
 	if len(scripts) == 0 {
 		scripts = []string{"none"}
 	}
@@ -210,6 +213,12 @@ func (m Model) viewSummary() string {
 	}
 	if dmgOut != "" {
 		row("Output", dmgOut)
+	}
+	if len(s.Info) > 0 {
+		b.WriteString("\n" + titleStyle.Render("User home files") + "\n")
+		for _, l := range s.Info {
+			b.WriteString(m.wrap("  • ", l))
+		}
 	}
 	if len(s.Warnings) > 0 {
 		b.WriteString("\n" + warnStyle.Render("Warnings") + "\n")

@@ -25,8 +25,12 @@ const (
 	LabelTemplate = "New users"
 )
 
-// ConsoleUserNote is shown on the summary in current-user mode.
-const ConsoleUserNote = "Only installs if a user is logged in at install time. Tick '" + LabelTemplate + "' too to cover accounts created later."
+// ConsoleUserNote is shown on the summary in current-user mode;
+// ConsoleUserHint follows it unless "New users" is already ticked.
+const (
+	ConsoleUserNote = "Only installs if a user is logged in at install time."
+	ConsoleUserHint = " Tick '" + LabelTemplate + "' too to cover accounts created later."
+)
 
 // NotTransactionalNote is shown on the summary whenever the .pkg delivers
 // user-home files.

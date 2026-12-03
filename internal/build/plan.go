@@ -246,7 +246,11 @@ func Summarize(p Plan, s Settings, isRoot bool) Summary {
 				*w = append(*w, "No user home target is selected: user files will be installed to the staging folder only.")
 			}
 			if t.Console {
-				sum.Info = append(sum.Info, ConsoleUserNote)
+				note := ConsoleUserNote
+				if !t.Template {
+					note += ConsoleUserHint
+				}
+				sum.Info = append(sum.Info, note)
 			}
 			sum.Info = append(sum.Info, NotTransactionalNote)
 		}

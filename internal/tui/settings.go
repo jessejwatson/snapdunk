@@ -21,6 +21,9 @@ const (
 	sfOutput
 	sfFormat
 	sfPayloadFree
+	sfHomeConsole // user-home targets; only shown when the plan has user-home items
+	sfHomeExisting
+	sfHomeTemplate
 	sfPre
 	sfPost
 	sfCount
@@ -30,6 +33,7 @@ type settingsState struct {
 	focus      int
 	inputs     [5]textinput.Model // name, identifier, version, signing identity, output dir
 	identTyped bool               // user edited identifier; stop auto-deriving it
+	hasHome    bool               // plan has files in user home folders
 	err        string
 }
 
@@ -39,11 +43,15 @@ func (m Model) enterSettings() (tea.Model, tea.Cmd) {
 	vals := []string{m.pkg.Name, m.pkg.Identifier, m.pkg.Version, m.pkg.SigningIdentity, m.pkg.OutputDir}
 	for i := range s.inputs {
 		ti := newInput(labels[i], 256)
-		ti.Width = 56
+		ti.Width = 48
 		ti.SetValue(vals[i])
 		s.inputs[i] = ti
 	}
 	s.identTyped = m.pkg.Identifier != build.DefaultIdentifier(m.pkg.Name)
+	s.hasHome = m.tv.root != nil && build.PlanFromTree(m.tv.root).HasUserHome()
+	if !s.hasHome && isHomeField(s.focus) {
+		s.focus = sfPre
+	}
 	s.err = ""
 	m.scr = scrSettings
 	return m, s.focusInput()
@@ -113,10 +121,10 @@ func (m Model) keySettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.scr = scrDiff
 		return m, nil
 	case "tab", "down":
-		s.focus = (s.focus + 1) % sfCount
+		s.move(1)
 		return m, s.focusInput()
 	case "shift+tab", "up":
-		s.focus = (s.focus + sfCount - 1) % sfCount
+		s.move(sfCount - 1)
 		return m, s.focusInput()
 	case "ctrl+n":
 		return m.settingsNext()
@@ -147,6 +155,15 @@ func (m Model) keySettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.pkg.PayloadFree {
 				m.pkg.Format = build.FormatPKG
 			}
+		case "enter":
+			return m.settingsNext()
+		}
+		return m, nil
+	case sfHomeConsole, sfHomeExisting, sfHomeTemplate:
+		switch k {
+		case " ", "x":
+			t := toggleHome(m.pkg.HomeTargets(), s.focus)
+			m.pkg.UserHome = &t
 		case "enter":
 			return m.settingsNext()
 		}
@@ -193,7 +210,7 @@ func (m Model) viewSettings() string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("Package settings") + "\n\n")
 	label := func(i int, txt string) string {
-		txt = padRight(txt, 18)
+		txt = padRight(txt, 28)
 		if s.focus == i {
 			return cursorStyle.Render(" " + txt + " ")
 		}
@@ -217,6 +234,20 @@ func (m Model) viewSettings() string {
 		cb = okStyle.Render("[x]")
 	}
 	b.WriteString(label(sfPayloadFree, "Scripts only") + " " + cb + dimStyle.Render(" payload-free package (no files installed)") + "\n\n")
+	if s.hasHome {
+		b.WriteString(" " + titleStyle.Render("User home files") + dimStyle.Render(" — where files from ~ go when the .pkg installs") + "\n")
+		t := m.pkg.HomeTargets()
+		check := func(on bool) string {
+			if on {
+				return okStyle.Render("[x]")
+			}
+			return "[ ]"
+		}
+		b.WriteString(label(sfHomeConsole, build.LabelConsole) + " " + check(t.Console) + dimStyle.Render(" whoever is logged in at install time (install fails if nobody is)") + "\n")
+		b.WriteString(label(sfHomeExisting, build.LabelExisting) + " " + check(t.Existing) + dimStyle.Render(" every local user account (Fill existing users)") + "\n")
+		b.WriteString(label(sfHomeTemplate, build.LabelTemplate) + " " + check(t.Template) + dimStyle.Render(" accounts created later (Fill user template)") + "\n")
+		b.WriteString(dimStyle.Render(" "+build.LabelConsole+" and "+build.LabelExisting+" are mutually exclusive. The .dmg keeps /Users/<name>/ paths.") + "\n\n")
+	}
 
 	scripts := m.pkg.Scripts()
 	for i, n := range build.ScriptNames {
@@ -243,4 +274,37 @@ func padRight(s string, n int) string {
 		return s
 	}
 	return s + strings.Repeat(" ", n-len(s))
+}
+
+func isHomeField(f int) bool { return f >= sfHomeConsole && f <= sfHomeTemplate }
+
+// move steps the focus by d (mod sfCount), skipping the user-home fields
+// when they are hidden.
+func (s *settingsState) move(d int) {
+	for {
+		s.focus = (s.focus + d) % sfCount
+		if s.hasHome || !isHomeField(s.focus) {
+			return
+		}
+	}
+}
+
+// toggleHome flips one user-home target. "Current user" and "Existing
+// users" are mutually exclusive: turning one on turns the other off.
+func toggleHome(t build.UserHomeTargets, field int) build.UserHomeTargets {
+	switch field {
+	case sfHomeConsole:
+		t.Console = !t.Console
+		if t.Console {
+			t.Existing = false
+		}
+	case sfHomeExisting:
+		t.Existing = !t.Existing
+		if t.Existing {
+			t.Console = false
+		}
+	case sfHomeTemplate:
+		t.Template = !t.Template
+	}
+	return t
 }

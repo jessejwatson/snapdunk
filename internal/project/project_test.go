@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jessejwatson/snapdunk/internal/build"
 	"github.com/jessejwatson/snapdunk/internal/snapshot"
 	"github.com/jessejwatson/snapdunk/internal/tree"
 )
@@ -31,6 +32,7 @@ func TestRoundTrip(t *testing.T) {
 	p.Mode = snapshot.NewAndModified
 	p.Roots = []string{"/x"}
 	p.Package.Version = "3.1"
+	p.Package.UserHome = &build.UserHomeTargets{Console: true, Template: true}
 	if err := p.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +44,9 @@ func TestRoundTrip(t *testing.T) {
 	q := list[0]
 	if q.Stage != StageBaseline || q.Mode != snapshot.NewAndModified || q.Package.Version != "3.1" {
 		t.Fatalf("loaded %+v", q)
+	}
+	if u := q.Package.UserHome; u == nil || *u != (build.UserHomeTargets{Console: true, Template: true}) {
+		t.Errorf("user home targets not persisted: %+v", u)
 	}
 	if q.Package.ScriptsDir != filepath.Join(q.Dir, "scripts") {
 		t.Errorf("scripts dir %s", q.Package.ScriptsDir)
