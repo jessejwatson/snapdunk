@@ -37,6 +37,8 @@ type Settings struct {
 	PayloadFree     bool   `yaml:"payload_free,omitempty"`     // scripts-only package
 	OutputDir       string `yaml:"output_dir"`
 	Format          Format `yaml:"format"`
+	// UserHome selects where user-home files go on install (nil = FEU + FUT).
+	UserHome *UserHomeTargets `yaml:"user_home,omitempty"`
 	// ScriptsDir holds optional "preinstall" / "postinstall" files.
 	ScriptsDir string `yaml:"-"`
 }
@@ -89,6 +91,9 @@ func (s Settings) Validate() error {
 		if len(s.Scripts()) == 0 {
 			errs = append(errs, "a payload-free package needs a preinstall or postinstall script")
 		}
+	}
+	if err := s.HomeTargets().Validate(); err != nil {
+		errs = append(errs, err.Error())
 	}
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))

@@ -237,7 +237,7 @@ func TestSummarize(t *testing.T) {
 		t.Errorf("summary counts %+v", sum)
 	}
 	all := strings.Join(sum.Warnings, "\n")
-	for _, w := range []string{"under /Users", "no longer exist", "unsigned", "Not running as root"} {
+	for _, w := range []string{"no longer exist", "unsigned", "Not running as root"} {
 		if !strings.Contains(all, w) {
 			t.Errorf("missing warning %q in:\n%s", w, all)
 		}

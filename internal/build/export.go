@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -117,11 +118,6 @@ func (x Exporter) Export(ctx context.Context, p Plan, s Settings) (res Result, e
 	if !x.KeepStage {
 		defer os.RemoveAll(tmp)
 	}
-	stage := filepath.Join(tmp, "root")
-	if err := os.Mkdir(stage, 0o755); err != nil {
-		return res, err
-	}
-
 	st := Stager{
 		Runner:   x.Runner,
 		Log:      x.Log,
@@ -129,39 +125,77 @@ func (x Exporter) Export(ctx context.Context, p Plan, s Settings) (res Result, e
 		IsRoot:   x.IsRoot,
 		Warn:     func(w string) { res.Warnings = append(res.Warnings, w); x.log("warning: %s", w) },
 	}
-	if !s.PayloadFree {
-		x.log("Staging %d items into %s", len(p.Items), stage)
-		if err := st.Stage(ctx, p, stage); err != nil {
-			return res, fmt.Errorf("staging: %w", err)
-		}
-		x.log("Applying permission edits to the staged copy")
-		strip := func(ctx context.Context, path string, recursive bool) error {
-			if goos != "darwin" {
-				return nil
-			}
-			args := []string{"-d", "com.apple.quarantine", path}
-			if recursive {
-				args = []string{"-dr", "com.apple.quarantine", path}
-			}
-			// xattr exits non-zero when the attribute is absent; that is fine.
-			_ = runLogged(ctx, x.Runner, x.Log, "xattr", args...)
+	strip := func(ctx context.Context, path string, recursive bool) error {
+		if goos != "darwin" {
 			return nil
 		}
-		if err := st.ApplyPerms(ctx, p, stage, strip); err != nil {
-			return res, fmt.Errorf("permissions: %w", err)
+		args := []string{"-d", "com.apple.quarantine", path}
+		if recursive {
+			args = []string{"-dr", "com.apple.quarantine", path}
 		}
+		// xattr exits non-zero when the attribute is absent; that is fine.
+		_ = runLogged(ctx, x.Runner, x.Log, "xattr", args...)
+		return nil
+	}
+	stageInto := func(name string, plan Plan) (string, error) {
+		dir := filepath.Join(tmp, name)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return "", err
+		}
+		if s.PayloadFree {
+			return dir, nil
+		}
+		x.log("Staging %d items into %s", len(plan.Items), dir)
+		if err := st.Stage(ctx, plan, dir); err != nil {
+			return "", fmt.Errorf("staging: %w", err)
+		}
+		x.log("Applying permission edits to the staged copy")
+		if err := st.ApplyPerms(ctx, plan, dir, strip); err != nil {
+			return "", fmt.Errorf("permissions: %w", err)
+		}
+		return dir, nil
 	}
 
+	// User-home files: the .pkg stages them under /Library/Application
+	// Support/snapdunk/<id>/userhome and a generated postinstall copies them
+	// into real homes. A .dmg keeps them at /Users/<name>/… because Jamf
+	// applies FEU/FUT to DMGs at deploy time. With both formats, each gets
+	// its own staging root.
+	userHome := !s.PayloadFree && p.HasUserHome()
+	pkgPlan, userItems := p, []UserItem(nil)
+	if userHome && pkgOut != "" {
+		pkgPlan, userItems = RemapUserHome(p, s.Identifier)
+		x.log("%d user-home item(s) → %s, copied on install to %s",
+			len(userItems), UserHomeStage(s.Identifier), s.HomeTargets().Label())
+	}
+
+	var stage string
 	if pkgOut != "" {
-		if err := x.buildPKG(ctx, s, tmp, stage, pkgOut, &res.Warnings); err != nil {
+		if stage, err = stageInto("root", pkgPlan); err != nil {
+			return res, err
+		}
+		if userHome && x.IsRoot {
+			// The staging copy lives in /Library: keep it root-owned so no
+			// local user can alter what gets copied into other homes.
+			if err := chownTree(StagePath(stage, UserHomeStage(s.Identifier)), 0, 0); err != nil {
+				return res, err
+			}
+		}
+		if err := x.buildPKG(ctx, s, tmp, stage, pkgOut, userItems, &res.Warnings); err != nil {
 			return res, err
 		}
 		config.ChownToInvoker(pkgOut)
 		res.Outputs = append(res.Outputs, pkgOut)
 	}
 	if dmgOut != "" {
+		dmgStage := stage
+		if dmgStage == "" || userHome {
+			if dmgStage, err = stageInto("root-dmg", p); err != nil {
+				return res, err
+			}
+		}
 		x.log("Creating disk image")
-		if err := runLogged(ctx, x.Runner, x.Log, "hdiutil", HdiutilArgs(s.Name, stage, dmgOut)...); err != nil {
+		if err := runLogged(ctx, x.Runner, x.Log, "hdiutil", HdiutilArgs(s.Name, dmgStage, dmgOut)...); err != nil {
 			return res, err
 		}
 		config.ChownToInvoker(dmgOut)
@@ -170,7 +204,18 @@ func (x Exporter) Export(ctx context.Context, p Plan, s Settings) (res Result, e
 	return res, nil
 }
 
-func (x Exporter) buildPKG(ctx context.Context, s Settings, tmp, stage, out string, warnings *[]string) error {
+// chownTree sets uid:gid on root and everything below it (without
+// following symlinks).
+func chownTree(root string, uid, gid int) error {
+	return filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Lchown(p, uid, gid)
+	})
+}
+
+func (x Exporter) buildPKG(ctx context.Context, s Settings, tmp, stage, out string, userItems []UserItem, warnings *[]string) error {
 	o := PkgbuildOptions{
 		Root:           stage,
 		Identifier:     s.Identifier,
@@ -179,17 +224,29 @@ func (x Exporter) buildPKG(ctx context.Context, s Settings, tmp, stage, out stri
 		PayloadFree:    s.PayloadFree,
 		Output:         filepath.Join(tmp, "component.pkg"),
 	}
-	if scripts := s.Scripts(); len(scripts) > 0 {
+	files := map[string]string{}
+	for name, src := range s.Scripts() {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		files[name] = string(b)
+	}
+	if len(userItems) > 0 {
+		combined, extra := MergePostinstall(UserHomeScript(s.Identifier, s.HomeTargets(), userItems), files["postinstall"])
+		files["postinstall"] = combined
+		for k, v := range extra {
+			files[k] = v
+		}
+		x.log("Generated postinstall for %d user-home item(s)", len(userItems))
+	}
+	if len(files) > 0 {
 		dir := filepath.Join(tmp, "scripts")
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			return err
 		}
-		for name, src := range scripts {
-			b, err := os.ReadFile(src)
-			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(filepath.Join(dir, name), b, 0o755); err != nil {
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 				return err
 			}
 		}
