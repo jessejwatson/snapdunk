@@ -45,7 +45,7 @@ func (m Model) keyWelcome(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.name.SetValue("")
 			return m, m.name.Focus()
 		case 1:
-			m.flash = "Not available yet"
+			return m.enterApp()
 		case 2:
 			return m.enterOpen()
 		case 3:

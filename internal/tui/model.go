@@ -41,6 +41,7 @@ const (
 	scrSettings
 	scrSummary
 	scrOpen
+	scrApp
 )
 
 // Model is the root Bubble Tea model.
@@ -68,6 +69,7 @@ type Model struct {
 	ex      exportState
 	proj    *project.Project
 	open    openState
+	appIn   textinput.Model
 
 	flash string // one-line status message
 	err   error
@@ -164,6 +166,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.keySummary(msg)
 	case scrOpen:
 		return m.keyOpen(msg)
+	case scrApp:
+		return m.keyApp(msg)
 	}
 	return m, nil
 }
@@ -178,6 +182,8 @@ func (m Model) updateInputs(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.tv.ti, cmd = m.tv.ti.Update(msg)
 	case m.scr == scrSettings && m.set.focus < len(m.set.inputs):
 		m.set.inputs[m.set.focus], cmd = m.set.inputs[m.set.focus].Update(msg)
+	case m.scr == scrApp:
+		m.appIn, cmd = m.appIn.Update(msg)
 	case m.scr == scrPerms:
 		m.perm.owner, cmd = m.perm.owner.Update(msg)
 	}
@@ -208,6 +214,8 @@ func (m Model) View() string {
 		return m.viewSummary()
 	case scrOpen:
 		return m.viewOpen()
+	case scrApp:
+		return m.viewApp()
 	}
 	return ""
 }
