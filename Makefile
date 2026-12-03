@@ -11,7 +11,7 @@ LDFLAGS := -s -w -X $(PKG)/internal/version.Version=$(VERSION) \
 TRIAL   ?= /tmp/snapdunk-trial
 SMOKE   ?= /tmp/snapdunk-smoke
 
-.PHONY: build test vet run trial trial-reset trial-install trial-headless smoke clean
+.PHONY: build test vet run trial trial-reset trial-install trial-headless smoke formula clean
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/snapdunk
@@ -83,6 +83,45 @@ smoke: build
 	pkgutil --payload-files $(SMOKE)/Smoke-0.0.1.pkg | grep -q 'Hello.app/Contents/MacOS/hello'
 	hdiutil imageinfo $(SMOKE)/Smoke-0.0.1.dmg > /dev/null
 	@echo "smoke OK: $(SMOKE)"
+
+## formula: render the Homebrew formula for a tag that is on GitHub.
+##   make formula VERSION=v0.1.0
+## Downloads GitHub's tag tarball, computes its sha256 and writes
+## dist/snapdunk.rb (also printed). Copy it to Formula/snapdunk.rb in
+## github.com/jessejwatson/homebrew-tap. Passing SHA256=<hex> skips the
+## download (for testing the template offline).
+REPO_URL         := https://github.com/jessejwatson/snapdunk
+FORMULA_TEMPLATE := packaging/homebrew/snapdunk.rb
+TARBALL           = dist/snapdunk-$(VERSION).tar.gz
+formula:
+	@case "$(origin VERSION)" in "command line"|environment) ;; \
+	  *) echo "usage: make formula VERSION=vX.Y.Z" >&2; exit 2;; esac
+	@case "$(VERSION)" in v[0-9]*.[0-9]*) ;; \
+	  *) echo "error: VERSION must be a release tag like v0.1.0 (got '$(VERSION)')" >&2; exit 2;; esac
+	@mkdir -p dist
+	@set -e; \
+	url="$(REPO_URL)/archive/refs/tags/$(VERSION).tar.gz"; \
+	sha="$(SHA256)"; \
+	if [ -z "$$sha" ]; then \
+	  echo "Downloading $$url" >&2; \
+	  code=$$(curl -sSL --retry 2 -o "$(TARBALL)" -w '%{http_code}' "$$url") || code=failed; \
+	  if [ "$$code" = 404 ]; then \
+	    echo "error: $$url returned 404: tag $(VERSION) not mirrored to GitHub yet (or the mirror is private)." >&2; \
+	    echo "       Push the tag to Forgejo, wait for the push mirror to sync, then retry." >&2; \
+	    rm -f "$(TARBALL)"; exit 1; \
+	  elif [ "$$code" != 200 ]; then \
+	    echo "error: could not download $$url (HTTP $$code)" >&2; \
+	    rm -f "$(TARBALL)"; exit 1; \
+	  fi; \
+	  if command -v shasum >/dev/null; then sha=$$(shasum -a 256 "$(TARBALL)" | cut -d' ' -f1); \
+	  else sha=$$(sha256sum "$(TARBALL)" | cut -d' ' -f1); fi; \
+	fi; \
+	case "$$sha" in *[!0-9a-f]*|"") echo "error: bad sha256 '$$sha'" >&2; exit 1;; esac; \
+	[ $${#sha} -eq 64 ] || { echo "error: sha256 must be 64 hex characters" >&2; exit 1; }; \
+	sed -n '/^class Snapdunk/,$$p' $(FORMULA_TEMPLATE) | \
+	  sed -e "s|@@TAG@@|$(VERSION)|g" -e "s|@@SHA256@@|$$sha|g" > dist/snapdunk.rb; \
+	cat dist/snapdunk.rb; \
+	echo "wrote dist/snapdunk.rb ($(VERSION), sha256 $$sha)" >&2
 
 clean:
 	rm -rf bin dist
