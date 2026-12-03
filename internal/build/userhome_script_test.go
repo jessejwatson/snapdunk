@@ -21,7 +21,7 @@ type scriptEnv struct {
 	logFile string // logger + chown calls
 }
 
-const stubs = `#!/bin/bash
+const stubs = `#!/usr/bin/env bash
 # Stubs for the macOS tools the generated scripts call.
 case "$(basename "$0")" in
 scutil)
@@ -83,7 +83,13 @@ func (e *scriptEnv) run(name string, targets UserHomeTargets, user, console, use
 	p := filepath.Join(e.dir, name)
 	os.WriteFile(p, []byte(script), 0o755)
 	os.Remove(e.logFile)
-	cmd := exec.Command("bash", p, "/pkg", "/", volume, "/")
+	// SNAPDUNK_TEST_BASH runs the scripts with another bash, e.g. a wrapper
+	// around the bash:3.2 Docker image (macOS ships bash 3.2).
+	bash := os.Getenv("SNAPDUNK_TEST_BASH")
+	if bash == "" {
+		bash = "bash"
+	}
+	cmd := exec.Command(bash, p, "/pkg", "/", volume, "/")
 	cmd.Env = append(os.Environ(), "SD_CONSOLE="+console, "SD_USERS="+users, "SD_HOMES="+e.homes, "SD_LOG="+e.logFile)
 	out, err := cmd.CombinedOutput()
 	code := 0
