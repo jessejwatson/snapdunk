@@ -237,7 +237,7 @@ func TestSummarize(t *testing.T) {
 		t.Errorf("summary counts %+v", sum)
 	}
 	all := strings.Join(sum.Warnings, "\n")
-	for _, w := range []string{"under /Users", "no longer exist", "unsigned", "Not running as root"} {
+	for _, w := range []string{"no longer exist", "unsigned", "Not running as root"} {
 		if !strings.Contains(all, w) {
 			t.Errorf("missing warning %q in:\n%s", w, all)
 		}
@@ -386,6 +386,60 @@ func TestBuildLogWrittenOnFailure(t *testing.T) {
 	for _, want := range []string{"$ pkgbuild --root", long, "EXPORT FAILED"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("log missing %.40q", want)
+		}
+	}
+}
+
+// Part A regression: a permission edit on a synthetic parent folder (no
+// snapshot entry, e.g. the user's home) is applied to the staged folder, and
+// "apply to enclosed items" reaches everything below it.
+func TestPermOnContextFolder(t *testing.T) {
+	live, _ := filepath.EvalSymlinks(t.TempDir())
+	home := filepath.Join(live, "Users", "me")
+	mk(t, filepath.Join(home, "Desktop", "note.txt"), "hi", 0o644)
+	mk(t, filepath.Join(home, "Library", "Prefs", "x.plist"), "<plist/>", 0o644)
+
+	var changes []snapshot.Change
+	for _, rel := range []string{"Desktop/note.txt", "Library/Prefs/x.plist"} {
+		e, _ := snapshot.StatEntry(filepath.Join(home, rel))
+		changes = append(changes, snapshot.Change{Kind: snapshot.New, Entry: e})
+	}
+	root := tree.Build(changes, nil)
+	homeNode := root.Find(home)
+	if homeNode.HasEntry {
+		t.Fatal("fixture: home must be a context node")
+	}
+	if why := homeNode.EditReason(); why != "" {
+		t.Fatalf("home folder not editable: %s", why)
+	}
+	homeNode.Perm = &tree.PermEdit{Mode: 0o750, SetMode: true}                                                   // folder only
+	root.Find(filepath.Join(home, "Library")).Perm = &tree.PermEdit{Mode: 0o700, SetMode: true, Recursive: true} // enclosed too
+
+	plan := PlanFromTree(root)
+	stage := t.TempDir()
+	st := Stager{Runner: &fakeRunner{}}
+	if err := st.Stage(context.Background(), plan, stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyPerms(context.Background(), plan, stage, nil); err != nil {
+		t.Fatal(err)
+	}
+	mode := func(rel string) fs.FileMode {
+		fi, err := os.Lstat(StagePath(stage, filepath.Join(home, rel)))
+		if err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+		return fi.Mode().Perm()
+	}
+	for rel, want := range map[string]fs.FileMode{
+		".":                     0o750, // edit on the context folder itself
+		"Desktop/note.txt":      0o644, // non-recursive edit doesn't leak
+		"Library":               0o700,
+		"Library/Prefs":         0o700, // context folder inside a recursive edit
+		"Library/Prefs/x.plist": 0o700,
+	} {
+		if got := mode(rel); got != want {
+			t.Errorf("%s = %o, want %o", rel, got, want)
 		}
 	}
 }

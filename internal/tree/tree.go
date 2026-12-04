@@ -25,9 +25,13 @@ type Node struct {
 	Included bool
 	Expanded bool
 	Perm     *PermEdit
+	// Virtual nodes are display-only groupings (the "User home (~)" node).
+	Virtual bool
 
 	Parent   *Node
 	Children []*Node
+
+	home *homeInfo // root only; see SetHomeBases
 }
 
 // SourcePath returns where the payload for this node is read from.
@@ -211,9 +215,12 @@ type View struct {
 func (n *Node) Rows(v View) []Row {
 	var out []Row
 	f := strings.ToLower(v.Filter)
-	var visit func(x *Node, depth int, parentMatched bool)
-	visit = func(x *Node, depth int, parentMatched bool) {
-		for _, c := range x.Children {
+	var visit func(children []*Node, depth int, parentMatched bool)
+	visit = func(children []*Node, depth int, parentMatched bool) {
+		for _, c := range children {
+			if n.hidden(c) {
+				continue
+			}
 			matched := parentMatched || (f != "" && strings.Contains(strings.ToLower(c.Path), f))
 			if v.SelectedOnly && c.State() == None {
 				continue
@@ -223,11 +230,15 @@ func (n *Node) Rows(v View) []Row {
 			}
 			out = append(out, Row{Node: c, Depth: depth})
 			if c.Expanded || (f != "" && !parentMatched) {
-				visit(c, depth+1, matched)
+				visit(c.Children, depth+1, matched)
 			}
 		}
 	}
-	visit(n, 0, false)
+	top := n.Children
+	if g := n.UserHomeGroup(); g != nil {
+		top = append([]*Node{g}, top...)
+	}
+	visit(top, 0, false)
 	return out
 }
 

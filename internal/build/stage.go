@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -59,7 +60,7 @@ func (s Stager) Stage(ctx context.Context, p Plan, stageRoot string) error {
 			continue
 		}
 		dst := StagePath(stageRoot, it.Dest)
-		if err := s.ensureParents(stageRoot, it.Dest); err != nil {
+		if err := s.ensureParents(stageRoot, it); err != nil {
 			return err
 		}
 		switch {
@@ -83,9 +84,9 @@ func (s Stager) Stage(ctx context.Context, p Plan, stageRoot string) error {
 
 // ensureParents creates the staged ancestors of dest, copying each live
 // ancestor's mode (and ownership when root) so pkgbuild records them correctly.
-func (s Stager) ensureParents(stageRoot, dest string) error {
+func (s Stager) ensureParents(stageRoot string, it Item) error {
 	var chain []string
-	for d := filepath.Dir(dest); d != "/" && d != "." && d != ""; d = filepath.Dir(d) {
+	for d := filepath.Dir(it.Dest); d != "/" && d != "." && d != ""; d = filepath.Dir(d) {
 		chain = append(chain, d)
 	}
 	for i := len(chain) - 1; i >= 0; i-- {
@@ -96,7 +97,13 @@ func (s Stager) ensureParents(stageRoot, dest string) error {
 		if err := os.Mkdir(sd, 0o755); err != nil && !os.IsExist(err) {
 			return err
 		}
-		if info, err := os.Stat(chain[i]); err == nil {
+		live := chain[i]
+		// A remapped item (user-home files) takes its parents' modes from the
+		// matching live folders, e.g. userhome/Library ← /Users/me/Library.
+		if r := it.MetaDestRoot; r != "" && (live == r || strings.HasPrefix(live, r+"/")) {
+			live = it.MetaSrcRoot + strings.TrimPrefix(live, r)
+		}
+		if info, err := os.Stat(live); err == nil {
 			s.copyMeta(info, sd)
 		}
 	}

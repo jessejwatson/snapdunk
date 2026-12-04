@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jessejwatson/snapdunk/internal/build"
@@ -65,6 +66,7 @@ func runExport(args []string, cfg config.Config) error {
 	format := fs.String("format", "pkg", "pkg, dmg or pkg+dmg")
 	sign := fs.String("sign", "", "Developer ID Installer identity for productsign (optional)")
 	keep := fs.Bool("keep-stage", false, "keep the temporary staging folder")
+	userHome := fs.String("user-home", "current", "where files under /Users/<name>/ go in the .pkg: comma-separated\n\"current\" (user logged in at install time), \"defer\" (with current: if nobody is logged in,\nthe first user who logs in), \"existing\" (all users), \"new\" (user template)")
 	fs.Parse(args)
 	if len(roots) == 0 {
 		fs.Usage()
@@ -106,6 +108,8 @@ func runExport(args []string, cfg config.Config) error {
 	}
 	changes := snapshot.Diff(before, snap, mode)
 	root := tree.Build(changes, snapshot.NewMatcher(config.ExpandAll(cfg.Noise)))
+	// <root>/Users/<name>/ counts as a user home, like /Users/<name>/.
+	root.SetHomeBases(append([]string{""}, resolved...))
 	fmt.Printf("%d changes since baseline\n", len(changes))
 
 	n := *name
@@ -124,10 +128,21 @@ func runExport(args []string, cfg config.Config) error {
 	default:
 		return fmt.Errorf("--format must be pkg, dmg or pkg+dmg")
 	}
+	targets, err := parseUserHome(*userHome)
+	if err != nil {
+		return err
+	}
+	s.UserHome = &targets
+	if err := targets.Validate(); err != nil {
+		return err
+	}
 
 	plan := build.PlanFromTree(root)
 	sum := build.Summarize(plan, s, config.IsRoot())
 	fmt.Printf("%d files, %d folders, %d symlinks (%d bytes)\n", sum.Files, sum.Dirs, sum.Symlinks, sum.Bytes)
+	for _, l := range sum.Info {
+		fmt.Println("user home:", l)
+	}
 	for _, w := range sum.Warnings {
 		fmt.Println("warning:", w)
 	}
@@ -149,6 +164,27 @@ func runExport(args []string, cfg config.Config) error {
 		fmt.Println("wrote", o)
 	}
 	return nil
+}
+
+// parseUserHome parses --user-home ("current,new", "existing", "none").
+func parseUserHome(v string) (build.UserHomeTargets, error) {
+	var t build.UserHomeTargets
+	for _, p := range strings.Split(v, ",") {
+		switch strings.TrimSpace(p) {
+		case "current", "console":
+			t.Console = true
+		case "existing", "feu":
+			t.Existing = true
+		case "new", "template", "fut":
+			t.Template = true
+		case "defer":
+			t.Defer = true
+		case "none", "":
+		default:
+			return t, fmt.Errorf("--user-home: unknown target %q (use current, defer, existing, new or none)", p)
+		}
+	}
+	return t, nil
 }
 
 func exitErr(err error) {

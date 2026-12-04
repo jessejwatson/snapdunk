@@ -41,10 +41,21 @@ func (m Model) enterDiff() (tea.Model, tea.Cmd) {
 func (m Model) enterTree(root *tree.Node) (tea.Model, tea.Cmd) {
 	ti := textinput.New()
 	ti.CharLimit = 1024
+	root.SetHomeBases(m.homeBases())
 	m.tv = treeState{root: root, ti: ti}
 	m.tv.refresh()
 	m.scr = scrDiff
 	return m, nil
+}
+
+// homeBases are the prefixes under which /Users/<name> is a user home: the
+// live system, plus each --root (so a trial root's Users/<name> counts).
+func (m Model) homeBases() []string {
+	bases := []string{""}
+	if m.opts.RootOverride {
+		bases = append(bases, snapshot.ResolveRoots(m.opts.Roots)...)
+	}
+	return bases
 }
 
 // refresh recomputes visible rows and keeps the cursor in range.
@@ -110,8 +121,12 @@ func (m Model) keyDiff(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if cur.Expanded && len(cur.Children) > 0 {
 				cur.Expanded = false
 			} else if cur.Parent != nil && cur.Parent != t.root {
+				target := cur.Parent
+				if t.root.IsHome(target) {
+					target = t.root.UserHomeGroup() // home folders are shown as "~"
+				}
 				for i, r := range t.rows {
-					if r.Node == cur.Parent {
+					if r.Node == target {
 						t.cursor = i
 					}
 				}
@@ -214,6 +229,7 @@ func (m *Model) addManual(p string) {
 	for x := n.Parent; x != nil; x = x.Parent {
 		x.Expanded = true
 	}
+	m.tv.root.RefreshHomes() // a path under /Users/<name> joins the ~ group
 	m.tv.view.Filter = ""
 	m.tv.refresh()
 	for i, r := range m.tv.rows {
@@ -257,9 +273,9 @@ func (m Model) viewDiff() string {
 	w := max(m.width-6, 20)
 	for i := t.offset; i < len(t.rows) && i < t.offset+h; i++ {
 		open := i+1 < len(t.rows) && t.rows[i+1].Depth > t.rows[i].Depth
-		line := renderRow(t.rows[i], w, open)
+		line := t.renderRow(t.rows[i], w, open)
 		if i == t.cursor {
-			line = cursorStyle.Render(lipgloss.NewStyle().Width(w).Render(plainRow(t.rows[i], w, open)))
+			line = cursorStyle.Render(lipgloss.NewStyle().Width(w).Render(t.plainRow(t.rows[i], w, open)))
 		}
 		b.WriteString(line + "\n")
 	}
@@ -315,11 +331,17 @@ func arrow(n *tree.Node, open bool) string {
 	return "▸ "
 }
 
-func rowText(r tree.Row) (name, meta string) {
+func (t *treeState) rowText(r tree.Row) (name, meta string) {
 	n := r.Node
 	name = n.Name
+	if n.Virtual {
+		return name, "  → each target user's home (see package settings)"
+	}
 	if n.IsDir() {
 		name += "/"
+	}
+	if t.root.HomeCount() > 1 && n.Parent != nil && t.root.IsHome(n.Parent) {
+		meta += "  (from " + n.Parent.Name + ")"
 	}
 	if n.HasEntry && n.Entry.IsSymlink() {
 		name += " → " + n.Entry.Link
@@ -336,9 +358,9 @@ func rowText(r tree.Row) (name, meta string) {
 	return name, meta
 }
 
-func renderRow(r tree.Row, w int, open bool) string {
+func (t *treeState) renderRow(r tree.Row, w int, open bool) string {
 	n := r.Node
-	name, meta := rowText(r)
+	name, meta := t.rowText(r)
 	indent := strings.Repeat("  ", r.Depth)
 	if n.Kind == snapshot.Deleted {
 		name = lipgloss.NewStyle().Foreground(colDel).Strikethrough(true).Render(name)
@@ -351,9 +373,9 @@ func renderRow(r tree.Row, w int, open bool) string {
 
 // plainRow renders the cursor row as plain text so the highlight
 // background spans the whole line uniformly.
-func plainRow(r tree.Row, w int, open bool) string {
+func (t *treeState) plainRow(r tree.Row, w int, open bool) string {
 	n := r.Node
-	name, meta := rowText(r)
+	name, meta := t.rowText(r)
 	cb := "[ ]"
 	if n.Kind == snapshot.Deleted {
 		cb = " · "
