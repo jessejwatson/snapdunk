@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/jessejwatson/snapdunk/internal/build"
 	"github.com/jessejwatson/snapdunk/internal/config"
+	"github.com/jessejwatson/snapdunk/internal/privacy"
 	"github.com/jessejwatson/snapdunk/internal/snapshot"
 	"github.com/jessejwatson/snapdunk/internal/tree"
 )
@@ -23,6 +26,7 @@ func runSnapshot(args []string, cfg config.Config) error {
 	fs.Var(&roots, "root", "directory to snapshot (repeatable, required)")
 	out := fs.String("out", "", "file to write the snapshot to (required)")
 	checksum := fs.Bool("checksum", false, "record SHA-256 checksums")
+	strict := fs.Bool("strict", false, "exit with status 2 if any folder could not be read (e.g. macOS privacy protection)")
 	fs.Parse(args)
 	if len(roots) == 0 || *out == "" {
 		fs.Usage()
@@ -34,7 +38,7 @@ func runSnapshot(args []string, cfg config.Config) error {
 	}
 	snap, err := snapshot.Scan(context.Background(), snapshot.Options{
 		Roots:    resolved,
-		Exclude:  snapshot.NewMatcher(config.ExpandAll(cfg.Exclude)),
+		Exclude:  snapshot.NewMatcher(config.ExpandPatterns(cfg.Exclude, config.TrialHomes(resolved))),
 		Checksum: *checksum,
 	})
 	if err != nil {
@@ -44,7 +48,33 @@ func runSnapshot(args []string, cfg config.Config) error {
 		return err
 	}
 	fmt.Printf("snapshot of %d items written to %s\n", len(snap.Entries), *out)
+	if warnDenied(os.Stderr, snap) && *strict {
+		return exitCode(2)
+	}
 	return nil
+}
+
+// exitCode is an error that makes main exit with that status (the message
+// was already printed).
+type exitCode int
+
+func (e exitCode) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+
+// warnDenied prints the unreadable-folder summary to w and reports whether
+// there was anything to print.
+func warnDenied(w io.Writer, snap *snapshot.Snapshot) bool {
+	if len(snap.Denied) == 0 {
+		return false
+	}
+	groups := privacy.GroupDenied(snap.Denied, snap.Roots, config.UserHome())
+	fmt.Fprintln(w, "snapdunk: warning:", privacy.Warning(groups, privacy.TerminalApp(), config.IsRoot()))
+	if privacy.HasTCC(groups) {
+		fmt.Fprintln(w, "snapdunk: Full Disk Access settings:", privacy.SettingsURL)
+	}
+	for _, g := range groups {
+		fmt.Fprintf(w, "  %s (%d unreadable)\n", g.Label, len(g.Paths))
+	}
+	return true
 }
 
 // runExport implements `snapdunk export`: package changes under --root
@@ -94,12 +124,13 @@ func runExport(args []string, cfg config.Config) error {
 	}
 	snap, err := snapshot.Scan(context.Background(), snapshot.Options{
 		Roots:    resolved,
-		Exclude:  snapshot.NewMatcher(config.ExpandAll(cfg.Exclude)),
+		Exclude:  snapshot.NewMatcher(config.ExpandPatterns(cfg.Exclude, config.TrialHomes(resolved))),
 		Checksum: before.Checksum,
 	})
 	if err != nil {
 		return err
 	}
+	warnDenied(os.Stderr, snap)
 	if *baseline == "" {
 		// The roots themselves are context, not payload.
 		for _, r := range resolved {
@@ -107,7 +138,7 @@ func runExport(args []string, cfg config.Config) error {
 		}
 	}
 	changes := snapshot.Diff(before, snap, mode)
-	root := tree.Build(changes, snapshot.NewMatcher(config.ExpandAll(cfg.Noise)))
+	root := tree.Build(changes, snapshot.NewMatcher(config.ExpandPatterns(cfg.Noise, config.TrialHomes(resolved))))
 	// <root>/Users/<name>/ counts as a user home, like /Users/<name>/.
 	root.SetHomeBases(append([]string{""}, resolved...))
 	fmt.Printf("%d changes since baseline\n", len(changes))
@@ -188,6 +219,10 @@ func parseUserHome(v string) (build.UserHomeTargets, error) {
 }
 
 func exitErr(err error) {
+	var code exitCode
+	if errors.As(err, &code) {
+		os.Exit(int(code))
+	}
 	fmt.Fprintln(os.Stderr, "snapdunk:", err)
 	os.Exit(1)
 }

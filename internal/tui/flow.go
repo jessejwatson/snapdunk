@@ -8,6 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/jessejwatson/snapdunk/internal/config"
 	"github.com/jessejwatson/snapdunk/internal/project"
 	"github.com/jessejwatson/snapdunk/internal/snapshot"
 )
@@ -65,6 +66,12 @@ func (m Model) keyMode(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.checksum = !m.checksum
 	case "enter":
 		m.mode = snapshot.Mode(m.menu)
+		if !m.preflightDone {
+			if g := m.preflightDenied(); len(g) > 0 {
+				return m.showPrivacy(g, true, privToScan), nil
+			}
+			m.preflightDone = true
+		}
 		return m.startScan(1)
 	default:
 		m.menu = moveCursor(msg.String(), m.menu, 2)
@@ -100,7 +107,7 @@ func (m Model) startScan(phase int) (tea.Model, tea.Cmd) {
 	}
 	m.scan = newScanner(label)
 	m.scr = scrScanning
-	return m, m.scan.start(m.opts.Roots, m.opts.Config, m.checksum && m.mode == snapshot.NewAndModified)
+	return m, m.scan.start(m.opts.Roots, m.trialHomes(), m.opts.Config, m.checksum && m.mode == snapshot.NewAndModified)
 }
 
 func (m Model) onScanDone(msg scanDoneMsg) (tea.Model, tea.Cmd) {
@@ -122,6 +129,9 @@ func (m Model) onScanDone(msg scanDoneMsg) (tea.Model, tea.Cmd) {
 			m.proj.Stage = project.StageBaseline
 			m.saveProject()
 		}
+		if g := deniedGroups(m.before); len(g) > 0 {
+			return m.showPrivacy(g, false, privToReady), nil
+		}
 		return m, nil
 	}
 	m.after = msg.snap
@@ -132,6 +142,9 @@ func (m Model) onScanDone(msg scanDoneMsg) (tea.Model, tea.Cmd) {
 		m.saveProject()
 	}
 	m.changes = snapshot.Diff(m.before, m.after, m.mode)
+	if g := deniedGroups(m.after); len(g) > 0 {
+		return m.showPrivacy(g, false, privToDiff), nil
+	}
 	return m.enterDiff()
 }
 
@@ -149,11 +162,49 @@ func (m Model) viewReady() string {
 	var b strings.Builder
 	b.WriteString(okStyle.Render("✓ Baseline snapshot taken") + "  " +
 		dimStyle.Render(fmt.Sprintf("%d items", len(m.before.Entries))) + "\n\n")
+	if g := deniedGroups(m.before); len(g) > 0 {
+		labels := make([]string, len(g))
+		for i, x := range g {
+			labels[i] = x.Label
+		}
+		b.WriteString(warnStyle.Width(m.textWidth()).Render(fmt.Sprintf("Not scanned (access denied): %s", strings.Join(labels, ", "))) + "\n")
+	}
 	if n := len(m.before.Errors); n > 0 {
-		b.WriteString(warnStyle.Render(fmt.Sprintf("%d paths could not be read (run with sudo to include them)", n)) + "\n\n")
+		b.WriteString(warnStyle.Render(fmt.Sprintf("%d other paths could not be read", n)) + "\n")
 	}
 	b.WriteString(boxStyle.Render(titleStyle.Render("Ready.") + "\n\n" +
 		"Install your software, then press " + titleStyle.Render("Enter") + " to take the second snapshot."))
+	b.WriteString("\n\n" + titleStyle.Render("Scanned:") + "\n")
+	home := config.UserHome()
+	for _, r := range m.scannedRoots() {
+		b.WriteString("  " + tildePath(r, home))
+		if r == home {
+			b.WriteString(dimStyle.Render("  (your home folder: Desktop, Documents, Library…)"))
+		}
+		b.WriteString("\n")
+	}
+	if m.opts.RootOverride {
+		b.WriteString(dimStyle.Render("Only the --root folders are scanned; the roots in " + tildePath(config.Path(), home) + " are not used."))
+	} else {
+		b.WriteString(dimStyle.Render("Need another location? Edit " + tildePath(config.Path(), home)))
+	}
 	b.WriteString("\n\n" + dimStyle.Render("Need a reboot? The baseline is saved — quit, reboot, then rerun snapdunk and choose\n\"Open saved project\" → "+m.proj.Name+"."))
 	return m.frame("Ready", b.String(), simpleKeys("enter", "second snapshot", "q", "quit"))
+}
+
+// scannedRoots are the roots of the baseline (resolved, existing), or the
+// configured ones before any scan.
+func (m Model) scannedRoots() []string {
+	if m.before != nil && len(m.before.Roots) > 0 {
+		return m.before.Roots
+	}
+	return m.opts.Roots
+}
+
+// tildePath shows p relative to home as ~/...
+func tildePath(p, home string) string {
+	if home != "" && home != "/" && (p == home || strings.HasPrefix(p, home+"/")) {
+		return "~" + strings.TrimPrefix(p, home)
+	}
+	return p
 }

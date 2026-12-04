@@ -55,6 +55,10 @@ trial-install:
 	  '</dict></plist>' > "$(TRIAL)/Applications/Trial.app/Contents/Info.plist"; fi
 	echo "<plist/>" > $(TRIAL)/Library/LaunchDaemons/com.vendor.trial.plist
 	echo "trial note" > $(TRIAL)/Users/trialuser/Desktop/note.txt
+	# Home noise that the default ~/ exclusions drop (applied to <root>/Users/*).
+	mkdir -p $(TRIAL)/Users/trialuser/Library/Caches/com.vendor.trial $(TRIAL)/Users/trialuser/src/app/node_modules/dep
+	echo "cache" > $(TRIAL)/Users/trialuser/Library/Caches/com.vendor.trial/cache.db
+	echo "dep" > $(TRIAL)/Users/trialuser/src/app/node_modules/dep/index.js
 	echo "changed" >> $(TRIAL)/Library/Preferences/com.vendor.old.plist
 	echo "churn" > $(TRIAL)/Library/Preferences/com.apple.noise.plist
 	touch $(TRIAL)/Applications/.DS_Store
@@ -77,6 +81,9 @@ trial-headless: build trial-reset
 	# User home files: staged for the postinstall, never at /Users/<name> in the pkg.
 	grep -q 'Library/Application Support/snapdunk/com.snapdunk.trialheadless/userhome/Desktop/note.txt' $(TRIAL_OUT)/payload.txt
 	! grep -q 'Users/trialuser' $(TRIAL_OUT)/payload.txt
+	# Home exclusions apply inside --root: no caches, no node_modules.
+	! grep -q 'userhome/Library/Caches' $(TRIAL_OUT)/payload.txt
+	! grep -q 'node_modules' $(TRIAL_OUT)/payload.txt
 	pkgutil --expand $(TRIAL_OUT)/TrialHeadless-0.0.1.pkg $(TRIAL_OUT)/expanded
 	# Scripts is a folder or a gzipped cpio archive depending on the macOS version.
 	set -e; for s in $(TRIAL_OUT)/expanded/*.pkg/Scripts; do \
@@ -96,6 +103,15 @@ trial-headless: build trial-reset
 	! grep -q 'LaunchDaemons/com.snapdunk' $(TRIAL_OUT)/payload-defer.txt
 	# The .dmg keeps /Users paths (for Jamf FEU/FUT).
 	hdiutil imageinfo $(TRIAL_OUT)/TrialHeadless-0.0.1.dmg > /dev/null
+	# Unreadable folders: warning on stderr, exit 0; --strict exits 2.
+	# (Skipped as root, which can read chmod 000 folders.)
+	if [ "$$(id -u)" != 0 ]; then \
+	  mkdir -p $(TRIAL)/Users/trialuser/Locked && chmod 000 $(TRIAL)/Users/trialuser/Locked; \
+	  ./$(BINARY) snapshot --root $(TRIAL) --out $(TRIAL_OUT)/locked.json.gz 2> $(TRIAL_OUT)/locked.err; rc=$$?; \
+	  ./$(BINARY) snapshot --root $(TRIAL) --out $(TRIAL_OUT)/locked.json.gz --strict 2>/dev/null; src=$$?; \
+	  chmod 755 $(TRIAL)/Users/trialuser/Locked; \
+	  test $$rc = 0 && test $$src = 2 && grep -q 'Users/trialuser/Locked' $(TRIAL_OUT)/locked.err; \
+	fi
 	@echo "trial-headless OK: $(TRIAL_OUT)"
 
 ## smoke: headless export of testdata/fixture to .pkg and .dmg (macOS only).

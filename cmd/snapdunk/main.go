@@ -7,11 +7,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/jessejwatson/snapdunk/internal/config"
+	"github.com/jessejwatson/snapdunk/internal/privacy"
+	"github.com/jessejwatson/snapdunk/internal/snapshot"
 	"github.com/jessejwatson/snapdunk/internal/tui"
 	"github.com/jessejwatson/snapdunk/internal/version"
 )
@@ -37,6 +40,9 @@ func main() {
 		run := runExport
 		if os.Args[1] == "snapshot" {
 			run = runSnapshot
+		}
+		if cfg.Notice != "" {
+			fmt.Fprintln(os.Stderr, "snapdunk:", cfg.Notice)
 		}
 		if err := run(os.Args[2:], cfg); err != nil {
 			exitErr(err)
@@ -67,6 +73,11 @@ func main() {
 	} else {
 		opts.Roots = config.ExpandAll(cfg.Roots)
 	}
+	if runtime.GOOS == "darwin" {
+		opts.Preflight = func() []snapshot.Denial {
+			return privacy.Preflight(privacy.Probes(config.UserHome(), config.IsRoot()))
+		}
+	}
 
 	p := tea.NewProgram(tui.New(opts), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
@@ -79,8 +90,9 @@ func usage() {
 
 Usage:
   snapdunk [--root DIR]...            open the full-screen TUI
-  snapdunk snapshot --root DIR --out FILE
-                                      take a baseline snapshot without the TUI
+  snapdunk snapshot --root DIR --out FILE [--strict]
+                                      take a baseline snapshot without the TUI;
+                                      --strict exits 2 if folders were unreadable
   snapdunk project list | rm <name> [--yes]
                                       list saved projects / move one to the Trash
   snapdunk export --root DIR [--baseline FILE] [flags]

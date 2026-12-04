@@ -34,7 +34,7 @@ type treeState struct {
 }
 
 func (m Model) enterDiff() (tea.Model, tea.Cmd) {
-	noise := snapshot.NewMatcher(config.ExpandAll(m.opts.Config.Noise))
+	noise := snapshot.NewMatcher(config.ExpandPatterns(m.opts.Config.Noise, m.trialHomes()))
 	return m.enterTree(tree.Build(m.changes, noise))
 }
 
@@ -46,6 +46,15 @@ func (m Model) enterTree(root *tree.Node) (tea.Model, tea.Cmd) {
 	m.tv.refresh()
 	m.scr = scrDiff
 	return m, nil
+}
+
+// trialHomes are <root>/Users/* for --root runs, so "~/" exclusion and
+// noise patterns also apply to a trial root's fake user homes.
+func (m Model) trialHomes() []string {
+	if !m.opts.RootOverride {
+		return nil
+	}
+	return config.TrialHomes(snapshot.ResolveRoots(m.opts.Roots))
 }
 
 // homeBases are the prefixes under which /Users/<name> is a user home: the
