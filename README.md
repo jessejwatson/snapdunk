@@ -65,6 +65,7 @@ sudo ./bin/snapdunk
 ```
 snapdunk [--root DIR]...                              open the TUI
 snapdunk snapshot --root DIR --out before.json.gz     baseline snapshot, no TUI
+                  [--strict]                          (--strict: exit 2 if folders were unreadable)
 snapdunk project list | rm <name> [--yes]             list / delete saved projects (to the Trash)
 snapdunk export --root DIR [--baseline before.json.gz] [--user-home current,new] [flags]
                                                       package the changes (or, without
@@ -76,7 +77,8 @@ snapdunk --version
 |---|---|
 | Welcome | ↑/↓ move, Enter select: **New snapshot** / **Build from a .app** / **Open saved project** (`d` deletes a project) |
 | Mode | New files only, or New & modified (size/mtime/inode). `c` adds SHA-256 checksums |
-| Ready | Install your software, then press Enter for the second snapshot. Your progress is saved, so you can quit and reboot here |
+| Privacy | Shown before the first snapshot and after each one if macOS blocked folders (see [macOS privacy / Full Disk Access](#macos-privacy--full-disk-access)). `o` opens System Settings, Enter continues anyway, `q` quits |
+| Ready | Install your software, then press Enter for the second snapshot. Lists the scanned roots. Your progress is saved, so you can quit and reboot here |
 | Tree | ↑↓/jk move · ←→/hl fold · Space include/exclude (cascades) · `/` filter · `s` selected only · `a` add a path · `p` permissions · `E`/`C` expand/collapse all · `w` save · `n` package settings. Files under `/Users/<name>/` are grouped under **👤 User home (~)** at the top |
 | Permissions | owner, group, octal mode or rwx toggles, apply to enclosed items, strip `com.apple.quarantine`. Changes apply to the **staged copy only**, never to the live system. Works on any included folder, including parent folders that existed before. For user home items, owner/group are ignored (each copy belongs to its target user) |
 | Settings | name, identifier (default `com.snapdunk.<name>`), version, signing identity (blank = unsigned), output folder (default `~/Desktop`), format pkg / dmg / both, scripts-only package, **User home files** targets (only shown when there are any). Enter on Preinstall/Postinstall opens `$EDITOR` |
@@ -90,17 +92,21 @@ Without sudo, snapdunk warns you and offers to quit, because it can't read much 
 
 ### Default scan roots and exclusions
 
-Roots: `/Applications`, `/Library`, `/usr/local`, `/opt`, `/private/etc` and the invoking user's `~/Library`.
+Roots: `/Applications`, `/Library`, `/usr/local`, `/opt`, `/private/etc` and the invoking user's **whole home folder** (`~`: Desktop, Documents, Library, dotfiles…). Under sudo, `~` is `SUDO_USER`'s home, looked up in the user database, not `$HOME`.
 
 Excluded: caches, logs, `/private/var/folders`, swap (`/private/var/vm`), `.Spotlight-V100`, `.fseventsd`, `.DocumentRevisions-V100`, `.DS_Store`, `.Trashes`, Time Machine (`Backups.backupdb`, `.MobileBackups`, `com.apple.TimeMachine.*`), `/Volumes`, and snapdunk's own state.
+
+In your home, these noisy or huge places are also excluded: `~/Library/Caches`, `~/Library/Logs`, `~/.Trash`, `~/Library/Containers/*/Data/Library/Caches`, `~/Library/Application Support/*/Cache*`, `~/Library/CloudStorage`, `~/Library/Mobile Documents` (iCloud Drive), `~/Library/Metadata`, `~/Library/Biome`, `~/Library/Saved Application State`, `~/Library/HTTPStorages`, `~/Library/WebKit`, `~/.cache`, `~/.npm`, `node_modules` anywhere in your home, `.Spotlight-V100` and `.DS_Store`. With `--root DIR`, the `~/` exclusions also apply to `DIR/Users/*`.
+
+**Upgrading from 0.1.x.** Older versions scanned only `~/Library`, so a file added to `~/Desktop` was missed. If your `config.yaml` still holds the old default roots exactly, snapdunk updates it to the new defaults on the next start and tells you so. If you edited your roots, they are kept as they are: add `"~"` yourself to scan your whole home (and copy the home exclusions above). If you edited only your exclusions, they are kept and the home exclusions are added.
 
 Symlinks are recorded but never followed.
 
 Everything is editable in `~/.config/snapdunk/config.yaml`, which is written with the defaults on first run:
 
 ```yaml
-roots: [/Applications, /Library, /usr/local, /opt, /private/etc, ~/Library]
-exclude: [Caches, Logs, /private/var/folders, ...]   # never recorded
+roots: [/Applications, /Library, /usr/local, /opt, /private/etc, "~"]
+exclude: [Caches, Logs, /private/var/folders, ..., "~/Library/CloudStorage", "~/**/node_modules", ...]   # never recorded
 noise: [Preferences/com.apple.*, .DS_Store, DiagnosticReports, ...]  # shown but unticked
 checksum: false
 ```
@@ -109,8 +115,22 @@ Pattern syntax:
 - `name` matches any path component, and everything under it.
 - `a/b` matches consecutive components anywhere in the path.
 - `/a/b` is anchored at `/`.
-- Each component supports `*`, `?` and `[...]` globs.
-- `~` means your home folder.
+- Each component supports `*`, `?` and `[...]` globs. A `**` component matches any number of folders (`~/**/node_modules`).
+- `~` means your home folder. Quote it on its own (`"~"`): a bare `~` is "null" in YAML, though in `roots` snapdunk reads it as your home anyway.
+
+The **Ready** screen (after the baseline) lists the roots that were scanned, so you can see what's covered. Need another location? Add it to `roots` in `~/.config/snapdunk/config.yaml`.
+
+### macOS privacy / Full Disk Access
+
+macOS privacy protection (TCC) guards `~/Desktop`, `~/Documents`, `~/Downloads`, iCloud Drive, Mail, Safari, Messages and more. **Even as root**, reading them fails with "Operation not permitted" unless the app you run snapdunk in (Terminal, iTerm, VS Code…) has **Full Disk Access**. Files in those folders would then silently be missing from the diff, so snapdunk never hides these errors:
+
+- **Before the first snapshot** it tries to read `~/Desktop` and `~/Library/Safari` (or, as root, `/Library/Application Support/com.apple.TCC` if Safari was never used). If macOS blocks either, it warns you *before* scanning, so you don't waste a snapshot. Not done with `--root`.
+- **After each snapshot** it lists every folder it could not read, grouped by top-level folder, for example: "macOS blocked access to 3 folders (~/Desktop, ~/Documents, ~/Downloads). Files there won't be detected. Grant Full Disk Access to Terminal in System Settings → Privacy & Security → Full Disk Access, then restart it." Plain permission errors (without sudo) are listed separately.
+- Press `o` to open the Full Disk Access pane, `enter` to continue anyway (those folders stay out of both snapshots), or `q` to quit.
+
+To fix it: System Settings → Privacy & Security → Full Disk Access → turn on your terminal app (add it with `+` if it isn't listed) → **quit and reopen the terminal app**, then run snapdunk again. The app name comes from `TERM_PROGRAM` (Terminal, iTerm, WezTerm, Ghostty, Visual Studio Code); under sudo, from the parent `.app`. If neither works, the message says "your terminal app".
+
+Headless: `snapdunk snapshot` prints the same summary to stderr and still exits 0. Add `--strict` to exit with status 2 instead (for scripts and CI). `snapdunk export` prints the summary too.
 
 ### Projects (save/resume)
 
@@ -207,6 +227,7 @@ Layout:
 ```
 cmd/snapdunk        main, flags, headless `export` subcommand
 internal/config     config file, invoking user's home under sudo
+internal/privacy    unreadable-folder grouping, Full Disk Access warning and preflight
 internal/snapshot   scan, exclusion matcher, diff, snapshot storage
 internal/tree       tree model, cascade/filter, permission edits
 internal/build      plan, staging, pkgbuild/productbuild/productsign/hdiutil commands
