@@ -92,65 +92,170 @@ func TestTrialHomes(t *testing.T) {
 	}
 }
 
-func writeConfig(t *testing.T, c Config) string {
+func writeConfig(t *testing.T, body string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("SNAPDUNK_CONFIG", p)
-	b, _ := yaml.Marshal(c)
-	os.WriteFile(p, b, 0o644)
+	os.WriteFile(p, []byte(body), 0o644)
 	return p
 }
 
-func TestLoadUpgradesUntouchedLegacyConfig(t *testing.T) {
+// v1 renders a 0.1.x-style file (no config_version, every list spelled out).
+func v1(roots, exclude, noise []string) string {
+	b, _ := yaml.Marshal(struct {
+		Roots    []string `yaml:"roots"`
+		Exclude  []string `yaml:"exclude"`
+		Noise    []string `yaml:"noise"`
+		Checksum bool     `yaml:"checksum"`
+	}{roots, exclude, noise, false})
+	return "# snapdunk configuration.\n" + string(b)
+}
+
+func read(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// lists returns the uncommented YAML of a config file (comments dropped).
+func lists(t *testing.T, p string) map[string]any {
+	t.Helper()
+	m := map[string]any{}
+	if err := yaml.Unmarshal([]byte(read(t, p)), &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestFirstRunWritesV2WithoutLists(t *testing.T) {
 	fakeHome(t)
-	p := writeConfig(t, Config{Roots: legacyRoots, Exclude: legacyExclude, Noise: []string{"x"}})
+	p := filepath.Join(t.TempDir(), "sub", "config.yaml")
+	t.Setenv("SNAPDUNK_CONFIG", p)
+	c, err := Load()
+	if err != nil || !slices.Equal(c.Roots, Default().Roots) || c.Notice != "" {
+		t.Fatalf("Load = %+v, %v", c, err)
+	}
+	m := lists(t, p)
+	if len(m) != 1 || m["config_version"] != 2 {
+		t.Errorf("first-run file has more than config_version: %v\n%s", m, read(t, p))
+	}
+	if !strings.Contains(read(t, p), "#     - ~/**/node_modules") {
+		t.Errorf("defaults not shown as comments:\n%s", read(t, p))
+	}
+}
+
+func TestV2WithoutListsUsesDefaults(t *testing.T) {
+	fakeHome(t)
+	writeConfig(t, "config_version: 2\nchecksum: true\n")
 	c, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(c.Roots, Default().Roots) || !slices.Equal(c.Exclude, Default().Exclude) {
-		t.Errorf("not upgraded: %v %v", c.Roots, c.Exclude)
+	d := Default()
+	if !slices.Equal(c.Roots, d.Roots) || !slices.Equal(c.Exclude, d.Exclude) || !slices.Equal(c.Noise, d.Noise) || !c.Checksum {
+		t.Errorf("v2 without lists: %+v", c)
 	}
-	if !slices.Equal(c.Noise, []string{"x"}) {
-		t.Errorf("noise changed: %v", c.Noise)
+}
+
+func TestV2ExplicitListsRespected(t *testing.T) {
+	fakeHome(t)
+	writeConfig(t, "config_version: 2\nroots: [/Applications, ~/Library]\nexclude: []\n")
+	c, _ := Load()
+	if !slices.Equal(c.Roots, []string{"/Applications", "~/Library"}) || c.Exclude == nil || len(c.Exclude) != 0 || c.Notice != "" {
+		t.Errorf("explicit v2 lists changed: %+v", c)
 	}
-	if !strings.Contains(c.Notice, "whole home folder") {
+}
+
+func TestUntouchedV1Upgraded(t *testing.T) {
+	h := fakeHome(t)
+	// Same lists in another order, with the home written out: still untouched.
+	roots := []string{h + "/Library", "/opt", "/Applications", "/Library", "/usr/local", "/private/etc"}
+	ex := slices.Clone(legacyExclude)
+	slices.Reverse(ex)
+	orig := v1(roots, ex, legacyNoise)
+	p := writeConfig(t, orig)
+
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Default()
+	if !slices.Equal(c.Roots, d.Roots) || !slices.Equal(c.Exclude, d.Exclude) || !slices.Equal(c.Noise, d.Noise) {
+		t.Errorf("not upgraded: %+v", c)
+	}
+	if read(t, p+".bak") != orig {
+		t.Error("backup is not the original file")
+	}
+	if !strings.Contains(c.Notice, "whole home folder") || !strings.Contains(c.Notice, p+".bak") {
 		t.Errorf("notice = %q", c.Notice)
 	}
-	b, _ := os.ReadFile(p)
-	if !strings.Contains(string(b), "- \"~\"\n") || strings.Contains(string(b), "- ~/Library\n") {
-		t.Errorf("file not rewritten:\n%s", b)
+	if m := lists(t, p); len(m) != 1 || m["config_version"] != 2 {
+		t.Errorf("upgraded file should hold only config_version: %v", m)
 	}
-	if c2, _ := Load(); c2.Notice != "" {
-		t.Error("upgrade notice shown twice")
+
+	// Idempotent: the second load changes nothing and says nothing.
+	upgraded := read(t, p)
+	os.Remove(p + ".bak")
+	c2, _ := Load()
+	if c2.Notice != "" || read(t, p) != upgraded || !slices.Equal(c2.Roots, d.Roots) {
+		t.Errorf("second load: notice %q, file changed %v", c2.Notice, read(t, p) != upgraded)
+	}
+	if _, err := os.Stat(p + ".bak"); err == nil {
+		t.Error("backup written again")
 	}
 }
 
-func TestLoadUpgradeKeepsEditedExclude(t *testing.T) {
+func TestSudoUserHomeCountsAsTilde(t *testing.T) {
+	h := fakeHome(t)
+	// UserHome is SUDO_USER's home under sudo; normList treats it, $HOME and
+	// ~ alike. Here SUDO_USER is unset, so both are h.
+	if !sameList([]string{"~/Library", "/opt"}, []string{"/opt", h + "/Library"}) || !sameList([]string{"~"}, []string{h}) {
+		t.Error("home spellings not equal")
+	}
+	if sameList([]string{"~/Library"}, []string{"/Library"}) {
+		t.Error("different lists equal")
+	}
+}
+
+func TestEditedV1Untouched(t *testing.T) {
+	fakeHome(t)
+	orig := v1([]string{"/Applications", "~/Library", "/srv"}, legacyExclude, legacyNoise)
+	p := writeConfig(t, orig)
+	c, _ := Load()
+	if !slices.Equal(c.Roots, []string{"/Applications", "~/Library", "/srv"}) || !slices.Equal(c.Exclude, legacyExclude) || c.Notice != "" {
+		t.Errorf("edited v1 changed: %+v", c)
+	}
+	if read(t, p) != orig {
+		t.Error("edited v1 file rewritten")
+	}
+	if _, err := os.Stat(p + ".bak"); err == nil {
+		t.Error("backup written for an edited file")
+	}
+}
+
+func TestV1EditedExcludeKeptPlusHome(t *testing.T) {
 	fakeHome(t)
 	ex := append(slices.Clone(legacyExclude), "MyStuff")
-	writeConfig(t, Config{Roots: legacyRoots, Exclude: ex})
+	p := writeConfig(t, v1(legacyRoots, ex, []string{"mine"}))
 	c, _ := Load()
-	if !slices.Contains(c.Exclude, "MyStuff") || !slices.Contains(c.Exclude, "~/**/node_modules") {
-		t.Errorf("exclude = %v", c.Exclude)
+	if !slices.Contains(c.Exclude, "MyStuff") || !slices.Contains(c.Exclude, "~/**/node_modules") || !slices.Equal(c.Noise, []string{"mine"}) {
+		t.Errorf("upgrade lost edits: %+v", c)
 	}
-}
-
-func TestLoadKeepsEditedRoots(t *testing.T) {
-	fakeHome(t)
-	roots := []string{"/Applications", "~/Library"}
-	writeConfig(t, Config{Roots: roots, Exclude: legacyExclude})
-	c, _ := Load()
-	if !slices.Equal(c.Roots, roots) || !slices.Equal(c.Exclude, legacyExclude) || c.Notice != "" {
-		t.Errorf("edited config changed: %v %v %q", c.Roots, c.Exclude, c.Notice)
+	m := lists(t, p)
+	if _, ok := m["roots"]; ok {
+		t.Error("untouched roots written back explicitly")
+	}
+	if _, ok := m["exclude"]; !ok {
+		t.Error("edited exclude list dropped")
 	}
 }
 
 func TestLoadBareTildeRoot(t *testing.T) {
 	fakeHome(t)
-	p := filepath.Join(t.TempDir(), "config.yaml")
-	t.Setenv("SNAPDUNK_CONFIG", p)
-	os.WriteFile(p, []byte("roots:\n  - /Applications\n  - ~\n"), 0o644)
+	writeConfig(t, "config_version: 2\nroots:\n  - /Applications\n  - ~\n")
 	c, err := Load()
 	if err != nil || !slices.Equal(c.Roots, []string{"/Applications", "~"}) {
 		t.Errorf("roots = %q, %v", c.Roots, err)

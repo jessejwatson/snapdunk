@@ -98,14 +98,19 @@ Excluded: caches, logs, `/private/var/folders`, swap (`/private/var/vm`), `.Spot
 
 In your home, these noisy or huge places are also excluded: `~/Library/Caches`, `~/Library/Logs`, `~/.Trash`, `~/Library/Containers/*/Data/Library/Caches`, `~/Library/Application Support/*/Cache*`, `~/Library/CloudStorage`, `~/Library/Mobile Documents` (iCloud Drive), `~/Library/Metadata`, `~/Library/Biome`, `~/Library/Saved Application State`, `~/Library/HTTPStorages`, `~/Library/WebKit`, `~/.cache`, `~/.npm`, `node_modules` anywhere in your home, `.Spotlight-V100` and `.DS_Store`. With `--root DIR`, the `~/` exclusions also apply to `DIR/Users/*`.
 
-**Upgrading from 0.1.x.** Older versions scanned only `~/Library`, so a file added to `~/Desktop` was missed. If your `config.yaml` still holds the old default roots exactly, snapdunk updates it to the new defaults on the next start and tells you so. If you edited your roots, they are kept as they are: add `"~"` yourself to scan your whole home (and copy the home exclusions above). If you edited only your exclusions, they are kept and the home exclusions are added.
+**Upgrading from 0.1.x.** Older versions scanned only `~/Library`, so a file added to `~/Desktop` was missed. They also wrote every default list into `config.yaml` (a "version 1" file without `config_version`). On the next start snapdunk checks that file once:
+- **Roots still exactly the old defaults** (order doesn't matter; `~`, `/Users/you` and, under sudo, your home are treated as the same): the original file is saved as `config.yaml.bak`, the file is rewritten as version 2 with the untouched lists left out, and a one-line notice naming the backup is shown once.
+- Untouched exclusions and noise lists are dropped too (built-in defaults apply). Edited exclusions are kept and gain the home exclusions above.
+- **Edited roots**: the file is left exactly as it is. Add `"~"` yourself to scan your whole home, and copy the home exclusions above.
 
 Symlinks are recorded but never followed.
 
-Everything is editable in `~/.config/snapdunk/config.yaml`, which is written with the defaults on first run:
+Everything is editable in `~/.config/snapdunk/config.yaml`. On first run it is written with only `config_version: 2` and the defaults shown as comments. **A list you leave out uses the built-in defaults**, so improvements in new snapdunk versions reach you automatically. A list you add replaces that default entirely:
 
 ```yaml
-roots: [/Applications, /Library, /usr/local, /opt, /private/etc, "~"]
+config_version: 2
+# roots, exclude and noise omitted = built-in defaults
+roots: [/Applications, /Library, /usr/local, /opt, /private/etc, "~", /srv]   # explicit: used as is
 exclude: [Caches, Logs, /private/var/folders, ..., "~/Library/CloudStorage", "~/**/node_modules", ...]   # never recorded
 noise: [Preferences/com.apple.*, .DS_Store, DiagnosticReports, ...]  # shown but unticked
 checksum: false

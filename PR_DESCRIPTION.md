@@ -22,11 +22,14 @@ User report (v0.1.1): a file added to `~/Desktop` between snapshots was not pick
 - **Scoped to the home.** The patterns are `~/`-anchored on purpose. A bare `node_modules` would also drop `/usr/local/lib/node_modules`, which is where `npm -g` installs go. A test covers this.
 - **New `**` pattern component** in the matcher: it matches any number of folders.
 - **`--root` runs:** `~/` patterns also apply to `<root>/Users/*` (`config.ExpandPatterns` + `config.TrialHomes`). The trial folder's fake home is filtered like a real one, in the TUI, `snapshot` and `export`.
-- **Upgrading 0.1.x configs:**
-  - If `roots` is exactly the old default list, the file was never edited. snapdunk rewrites it with the new defaults and shows a one-line notice: a TUI flash, or stderr for headless commands.
-  - Edited roots are respected and left alone.
-  - When the roots are upgraded, untouched exclusions get the new defaults. Edited exclusions are kept and only gain the home ones.
-  - README documents this. (Question sent to Michael. If he prefers the strict "never touch the file" rule, the change is `upgradeLegacy` only.)
+- **Config versioning and the 0.1.x upgrade** (rules from Michael):
+  - New `config_version: 2`. A v2 file lists only what the user set: omitted `roots`/`exclude`/`noise` mean "use the built-in defaults", so future default changes reach users. Explicit lists are respected. The first-run file now holds only comments (syntax + the defaults, commented out) and `config_version: 2`.
+  - A v1 file (no `config_version`, from 0.1.x) whose `roots` exactly match the old defaults is upgraded **once**. The comparison ignores order and duplicates, and treats `~`, the expanded home, `$HOME` and `SUDO_USER`'s home as equal.
+    - The original file is saved as `config.yaml.bak`, then the file is rewritten as v2.
+    - Untouched exclude/noise lists are dropped. An edited exclude list is kept and gains the home exclusions.
+    - A one-line notice naming the backup appears once: a TUI flash, or stderr for headless commands.
+  - A v1 file with edited roots is left byte-for-byte alone.
+  - The upgrade is idempotent: the next load sees v2 and does nothing.
 - **Bare `~` in `roots`:** YAML parses an unquoted `~` as null, and yaml.v3 silently drops it from a `[]string`. In `roots`, snapdunk now reads it as the home.
 
 ### 2. Permission errors are never silent
@@ -76,7 +79,10 @@ The Ready screen:
 | `config.TestDefaultRootsIncludeHome` | `~` is a default root and resolves to the invoking user's home |
 | `config.TestHomeExclusions` | Every noisy path in the spec is excluded. Desktop/Documents/Downloads, prefs, Application Support data, dotfiles, `/usr/local/lib/node_modules` and system `Cache` folders are kept |
 | `config.TestTrialHomes` | `~/` exclusions apply under `<root>/Users/*` |
-| `config.TestLoadUpgradesUntouchedLegacyConfig` / `…KeepsEditedExclude` / `TestLoadKeepsEditedRoots` / `TestLoadBareTildeRoot` | 0.1.x upgrade rules, `- ~` |
+| `config.TestUntouchedV1Upgraded` | An untouched v1 file (reordered, home written out) gets upgraded: `.bak` equals the original, the notice names it, the file holds only `config_version: 2`. A second load is a no-op: no notice, no new `.bak`, file unchanged |
+| `config.TestEditedV1Untouched` / `TestV1EditedExcludeKeptPlusHome` | Edited v1 roots: the file isn't rewritten and there's no `.bak`. Edited v1 exclusions are kept plus the home ones |
+| `config.TestV2WithoutListsUsesDefaults` / `TestV2ExplicitListsRespected` / `TestFirstRunWritesV2WithoutLists` | v2 semantics, first-run file |
+| `config.TestSudoUserHomeCountsAsTilde` / `TestLoadBareTildeRoot` | home spellings compare equal; `- ~` in roots |
 | `snapshot.TestMatcherDoubleStar` | `**` |
 | `snapshot.TestScanRecordsDenied` | chmod 000 folders end up in `Denied` (EACCES, not TCC), not in `Errors`, and survive save/load. Skipped as root |
 | `privacy.TestGroupDenied` / `…TrialHome` / `TestWarningText` / `TestTerminalApp` / `TestPreflight` / `TestProbes` | grouping, exact warning text, terminal names incl. the sudo/tmux fallback, preflight with chmod 000 |
@@ -110,6 +116,6 @@ The Ready screen:
 5. Headless:
    - `./bin/snapdunk snapshot --root ~ --out /tmp/b.json.gz; echo $?` without Full Disk Access prints the summary and exits 0.
    - Add `--strict` and it exits 2.
-6. With an untouched 0.1.x `~/.config/snapdunk/config.yaml` (roots ending in `~/Library`), the first start flashes "Updated …: snapdunk now scans your whole home folder", and the file now has `"~"`.
+6. With an untouched 0.1.x `~/.config/snapdunk/config.yaml` (roots ending in `~/Library`), the first start flashes "Updated …: snapdunk now scans your whole home folder … Old file saved as …config.yaml.bak". The file now holds only comments + `config_version: 2`, and the next start shows no notice.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
