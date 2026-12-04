@@ -24,11 +24,12 @@ User report (v0.1.1): a file added to `~/Desktop` between snapshots was not pick
 - **`--root` runs:** `~/` patterns also apply to `<root>/Users/*` (`config.ExpandPatterns` + `config.TrialHomes`). The trial folder's fake home is filtered like a real one, in the TUI, `snapshot` and `export`.
 - **Config versioning and the 0.1.x upgrade** (rules from Michael):
   - New `config_version: 2`. A v2 file lists only what the user set: omitted `roots`/`exclude`/`noise` mean "use the built-in defaults", so future default changes reach users. Explicit lists are respected. The first-run file now holds only comments (syntax + the defaults, commented out) and `config_version: 2`.
-  - A v1 file (no `config_version`, from 0.1.x) whose `roots` exactly match the old defaults is upgraded **once**. The comparison ignores order and duplicates, and treats `~`, the expanded home, `$HOME` and `SUDO_USER`'s home as equal.
+  - A v1 file (no `config_version`, from 0.1.x) is upgraded **once**, list by list. The comparison ignores order and duplicates, and treats `~`, the expanded home, `$HOME` and `SUDO_USER`'s home as equal.
+    - A `roots` or `exclude` list that still exactly matches the old default is dropped, so the new built-in default applies. The same goes for an untouched `noise` list.
+    - An edited list is kept verbatim. Edited exclusions do *not* gain the home exclusions; the README suggests copying them.
     - The original file is saved as `config.yaml.bak`, then the file is rewritten as v2.
-    - Untouched exclude/noise lists are dropped. An edited exclude list is kept and gains the home exclusions.
     - A one-line notice naming the backup appears once: a TUI flash, or stderr for headless commands.
-  - A v1 file with edited roots is left byte-for-byte alone.
+  - A v1 file with both `roots` and `exclude` edited is left byte-for-byte alone, with no `.bak`.
   - The upgrade is idempotent: the next load sees v2 and does nothing.
 - **Bare `~` in `roots`:** YAML parses an unquoted `~` as null, and yaml.v3 silently drops it from a `[]string`. In `roots`, snapdunk now reads it as the home.
 
@@ -80,7 +81,7 @@ The Ready screen:
 | `config.TestHomeExclusions` | Every noisy path in the spec is excluded. Desktop/Documents/Downloads, prefs, Application Support data, dotfiles, `/usr/local/lib/node_modules` and system `Cache` folders are kept |
 | `config.TestTrialHomes` | `~/` exclusions apply under `<root>/Users/*` |
 | `config.TestUntouchedV1Upgraded` | An untouched v1 file (reordered, home written out) gets upgraded: `.bak` equals the original, the notice names it, the file holds only `config_version: 2`. A second load is a no-op: no notice, no new `.bak`, file unchanged |
-| `config.TestEditedV1Untouched` / `TestV1EditedExcludeKeptPlusHome` | Edited v1 roots: the file isn't rewritten and there's no `.bak`. Edited v1 exclusions are kept plus the home ones |
+| `config.TestEditedV1Untouched` / `TestV1UpgradedListByList` | Edited v1 (roots + exclude): the file isn't rewritten and there's no `.bak`. Mixed: the untouched list is upgraded and the edited one is kept verbatim |
 | `config.TestV2WithoutListsUsesDefaults` / `TestV2ExplicitListsRespected` / `TestFirstRunWritesV2WithoutLists` | v2 semantics, first-run file |
 | `config.TestSudoUserHomeCountsAsTilde` / `TestLoadBareTildeRoot` | home spellings compare equal; `- ~` in roots |
 | `snapshot.TestMatcherDoubleStar` | `**` |
@@ -116,6 +117,10 @@ The Ready screen:
 5. Headless:
    - `./bin/snapdunk snapshot --root ~ --out /tmp/b.json.gz; echo $?` without Full Disk Access prints the summary and exits 0.
    - Add `--strict` and it exits 2.
-6. With an untouched 0.1.x `~/.config/snapdunk/config.yaml` (roots ending in `~/Library`), the first start flashes "Updated …: snapdunk now scans your whole home folder … Old file saved as …config.yaml.bak". The file now holds only comments + `config_version: 2`, and the next start shows no notice.
+6. **0.1.x config upgrade.** Before testing, keep the existing 0.1.x `~/.config/snapdunk/config.yaml` (no `config_version`, roots ending in `~/Library`); `cp` it aside if you want. Run `sudo ./bin/snapdunk` once.
+   - Expected: the footer flashes "Updated …/config.yaml: snapdunk now scans your whole home folder (was only ~/Library). Old file saved as …/config.yaml.bak."
+   - `config.yaml.bak` equals the old file, and `config.yaml` holds comments + `config_version: 2` with no `roots:` line (built-in defaults).
+   - Confirm `~` is in the roots: New snapshot → after the baseline, the Ready screen's "Scanned:" list shows `~  (your home folder…)`. Headless: `./bin/snapdunk snapshot --root ~ …` isn't affected; use the TUI.
+   - Run it again: no notice, and the `.bak` is not rewritten.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

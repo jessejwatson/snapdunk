@@ -222,10 +222,12 @@ func TestSudoUserHomeCountsAsTilde(t *testing.T) {
 
 func TestEditedV1Untouched(t *testing.T) {
 	fakeHome(t)
-	orig := v1([]string{"/Applications", "~/Library", "/srv"}, legacyExclude, legacyNoise)
+	roots := []string{"/Applications", "~/Library", "/srv"}
+	ex := append(slices.Clone(legacyExclude), "MyStuff")
+	orig := v1(roots, ex, legacyNoise)
 	p := writeConfig(t, orig)
 	c, _ := Load()
-	if !slices.Equal(c.Roots, []string{"/Applications", "~/Library", "/srv"}) || !slices.Equal(c.Exclude, legacyExclude) || c.Notice != "" {
+	if !slices.Equal(c.Roots, roots) || !slices.Equal(c.Exclude, ex) || c.Notice != "" {
 		t.Errorf("edited v1 changed: %+v", c)
 	}
 	if read(t, p) != orig {
@@ -236,20 +238,28 @@ func TestEditedV1Untouched(t *testing.T) {
 	}
 }
 
-func TestV1EditedExcludeKeptPlusHome(t *testing.T) {
+func TestV1UpgradedListByList(t *testing.T) {
 	fakeHome(t)
+	// Untouched roots, edited exclude: roots upgraded, exclude kept verbatim.
 	ex := append(slices.Clone(legacyExclude), "MyStuff")
 	p := writeConfig(t, v1(legacyRoots, ex, []string{"mine"}))
 	c, _ := Load()
-	if !slices.Contains(c.Exclude, "MyStuff") || !slices.Contains(c.Exclude, "~/**/node_modules") || !slices.Equal(c.Noise, []string{"mine"}) {
-		t.Errorf("upgrade lost edits: %+v", c)
+	if !slices.Equal(c.Roots, Default().Roots) || !slices.Equal(c.Exclude, ex) || !slices.Equal(c.Noise, []string{"mine"}) {
+		t.Errorf("untouched roots / edited exclude: %+v", c)
 	}
-	m := lists(t, p)
-	if _, ok := m["roots"]; ok {
-		t.Error("untouched roots written back explicitly")
+	if m := lists(t, p); m["roots"] != nil || m["exclude"] == nil {
+		t.Errorf("written lists: %v", m)
 	}
-	if _, ok := m["exclude"]; !ok {
-		t.Error("edited exclude list dropped")
+
+	// Edited roots, untouched exclude: roots kept, exclude upgraded.
+	p = writeConfig(t, v1([]string{"/Applications"}, legacyExclude, legacyNoise))
+	c, _ = Load()
+	if !slices.Equal(c.Roots, []string{"/Applications"}) || !slices.Equal(c.Exclude, Default().Exclude) ||
+		!strings.Contains(c.Notice, "new default exclusions") {
+		t.Errorf("edited roots / untouched exclude: %+v", c)
+	}
+	if _, err := os.Stat(p + ".bak"); err != nil {
+		t.Error("no backup")
 	}
 }
 

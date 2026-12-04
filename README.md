@@ -99,9 +99,9 @@ Excluded: caches, logs, `/private/var/folders`, swap (`/private/var/vm`), `.Spot
 In your home, these noisy or huge places are also excluded: `~/Library/Caches`, `~/Library/Logs`, `~/.Trash`, `~/Library/Containers/*/Data/Library/Caches`, `~/Library/Application Support/*/Cache*`, `~/Library/CloudStorage`, `~/Library/Mobile Documents` (iCloud Drive), `~/Library/Metadata`, `~/Library/Biome`, `~/Library/Saved Application State`, `~/Library/HTTPStorages`, `~/Library/WebKit`, `~/.cache`, `~/.npm`, `node_modules` anywhere in your home, `.Spotlight-V100` and `.DS_Store`. With `--root DIR`, the `~/` exclusions also apply to `DIR/Users/*`.
 
 **Upgrading from 0.1.x.** Older versions scanned only `~/Library`, so a file added to `~/Desktop` was missed. They also wrote every default list into `config.yaml` (a "version 1" file without `config_version`). On the next start snapdunk checks that file once:
-- **Roots still exactly the old defaults** (order doesn't matter; `~`, `/Users/you` and, under sudo, your home are treated as the same): the original file is saved as `config.yaml.bak`, the file is rewritten as version 2 with the untouched lists left out, and a one-line notice naming the backup is shown once.
-- Untouched exclusions and noise lists are dropped too (built-in defaults apply). Edited exclusions are kept and gain the home exclusions above.
-- **Edited roots**: the file is left exactly as it is. Add `"~"` yourself to scan your whole home, and copy the home exclusions above.
+- Each of `roots` and `exclude` that still **exactly** matches the old default (order doesn't matter; `~`, `/Users/you` and, under sudo, your home are treated as the same) is upgraded: it is left out of the file, so the new built-in default applies. For `roots`, that means your whole home (`~`) is now scanned.
+- **Lists you edited are kept exactly as written.** If you edited your roots, add `"~"` yourself to scan your whole home. If you edited your exclusions, consider copying the home exclusions above.
+- If anything was upgraded, the original file is saved as `config.yaml.bak`, the file is rewritten once as version 2, and a one-line notice naming the backup is shown. If you edited both lists, the file isn't touched.
 
 Symlinks are recorded but never followed.
 

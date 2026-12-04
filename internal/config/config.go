@@ -85,28 +85,32 @@ func normList(ps []string) []string {
 	return slices.Compact(out)
 }
 
-// upgradeV1 turns a 0.1.x file into version 2. Only an untouched default
-// roots list is upgraded (dropped, so the built-in defaults apply); edited
-// roots mean the whole file is left alone and ok is false. Untouched
-// exclude/noise lists are dropped too; an edited exclude list is kept and
-// gains HomeExclude, so the wider scan skips caches, iCloud, node_modules.
-func upgradeV1(c Config) (Config, bool) {
-	if c.Version != 0 || !sameList(c.Roots, legacyRoots) {
-		return c, false
+// upgradeV1 turns a 0.1.x file (no config_version) into version 2, list by
+// list: a list that still exactly matches the old default is dropped, so
+// the built-in default applies; an edited list is kept as written. If
+// neither roots nor exclude is untouched there is nothing to upgrade, and
+// ok is false (the file is left alone). homeAdded reports whether the roots
+// moved from ~/Library to the whole home.
+func upgradeV1(c Config) (u Config, homeAdded, ok bool) {
+	if c.Version != 0 {
+		return c, false, false
 	}
-	u := Config{Version: CurrentVersion, Checksum: c.Checksum}
-	if c.Exclude != nil && !sameList(c.Exclude, legacyExclude) {
-		u.Exclude = slices.Clone(c.Exclude)
-		for _, e := range HomeExclude {
-			if !slices.Contains(u.Exclude, e) {
-				u.Exclude = append(u.Exclude, e)
-			}
-		}
+	rootsDefault := sameList(c.Roots, legacyRoots)
+	excludeDefault := c.Exclude != nil && sameList(c.Exclude, legacyExclude)
+	if !rootsDefault && !excludeDefault {
+		return c, false, false
+	}
+	u = Config{Version: CurrentVersion, Checksum: c.Checksum}
+	if !rootsDefault {
+		u.Roots = c.Roots
+	}
+	if !excludeDefault {
+		u.Exclude = c.Exclude
 	}
 	if c.Noise != nil && !sameList(c.Noise, legacyNoise) {
 		u.Noise = c.Noise
 	}
-	return u, true
+	return u, rootsDefault, true
 }
 
 // HomeExclude are the default exclusions for noisy or huge places in a user
@@ -225,12 +229,16 @@ func Load() (Config, error) {
 		}
 	}
 	var notice string
-	if u, ok := upgradeV1(c); ok {
+	if u, home, ok := upgradeV1(c); ok {
 		bak := p + ".bak"
 		if err := os.WriteFile(bak, b, 0o644); err == nil {
 			ChownToInvoker(bak)
 			if err := Save(p, u); err == nil {
-				notice = "Updated " + p + ": snapdunk now scans your whole home folder (was only ~/Library). Old file saved as " + bak + "."
+				what := "now uses the new default exclusions"
+				if home {
+					what = "now scans your whole home folder (was only ~/Library)"
+				}
+				notice = "Updated " + p + ": snapdunk " + what + ". Old file saved as " + bak + "."
 			}
 		}
 		c = u // use the upgraded settings even if the file could not be written
