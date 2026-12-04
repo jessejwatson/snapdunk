@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -41,7 +42,19 @@ type Snapshot struct {
 	Checksum bool             `json:"checksum"`
 	TakenAt  time.Time        `json:"taken_at"`
 	Entries  map[string]Entry `json:"entries"`
-	Errors   []string         `json:"errors,omitempty"` // unreadable paths (permission denied etc.)
+	Errors   []string         `json:"errors,omitempty"` // other read errors (first 200)
+	// Denied lists every path that could not be read because of a permission
+	// error. On macOS, EPERM usually means privacy protection (TCC: Full
+	// Disk Access); EACCES means plain file permissions.
+	Denied []Denial `json:"denied,omitempty"`
+}
+
+// Denial is one path the scan was not allowed to read.
+type Denial struct {
+	Path string `json:"p"`
+	// TCC is true for EPERM ("Operation not permitted"), which on macOS is
+	// privacy protection rather than file permissions.
+	TCC bool `json:"tcc,omitempty"`
 }
 
 // Options control a scan.
@@ -110,7 +123,7 @@ func Scan(ctx context.Context, opt Options) (*Snapshot, error) {
 				return cerr
 			}
 			if err != nil {
-				s.noteErr(err)
+				s.noteErr(p, err)
 				if d != nil && d.IsDir() {
 					return fs.SkipDir
 				}
@@ -124,7 +137,7 @@ func Scan(ctx context.Context, opt Options) (*Snapshot, error) {
 			}
 			info, err := d.Info() // Lstat semantics: symlinks are not followed
 			if err != nil {
-				s.noteErr(err)
+				s.noteErr(p, err)
 				return nil
 			}
 			e := entryFromInfo(p, info)
@@ -190,8 +203,21 @@ func hashFile(p string) (string, error) {
 
 const maxErrors = 200
 
-func (s *Snapshot) noteErr(err error) {
+func (s *Snapshot) noteErr(p string, err error) {
+	if d, ok := DenialFor(p, err); ok {
+		s.Denied = append(s.Denied, d)
+		return
+	}
 	if len(s.Errors) < maxErrors {
 		s.Errors = append(s.Errors, err.Error())
 	}
+}
+
+// DenialFor classifies err for path p: ok is false unless it is a
+// permission error (EPERM or EACCES).
+func DenialFor(p string, err error) (Denial, bool) {
+	if !errors.Is(err, fs.ErrPermission) {
+		return Denial{}, false
+	}
+	return Denial{Path: p, TCC: errors.Is(err, syscall.EPERM)}, true
 }
