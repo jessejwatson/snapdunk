@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -240,22 +241,36 @@ func TestEditedV1Untouched(t *testing.T) {
 
 func TestV1UpgradedListByList(t *testing.T) {
 	fakeHome(t)
-	// Untouched roots, edited exclude: roots upgraded, exclude kept verbatim.
-	ex := append(slices.Clone(legacyExclude), "MyStuff")
+	// Untouched roots, edited exclude: roots upgraded; the user's exclude
+	// entries kept in order, the home exclusions appended once.
+	h := os.Getenv("HOME")
+	ex := append(slices.Clone(legacyExclude), "MyStuff", h+"/.cache") // already has one, spelled out
 	p := writeConfig(t, v1(legacyRoots, ex, []string{"mine"}))
 	c, _ := Load()
-	if !slices.Equal(c.Roots, Default().Roots) || !slices.Equal(c.Exclude, ex) || !slices.Equal(c.Noise, []string{"mine"}) {
-		t.Errorf("untouched roots / edited exclude: %+v", c)
+	want := slices.Clone(ex)
+	for _, e := range HomeExclude {
+		if e != "~/.cache" {
+			want = append(want, e)
+		}
+	}
+	if !slices.Equal(c.Roots, Default().Roots) || !slices.Equal(c.Exclude, want) || !slices.Equal(c.Noise, []string{"mine"}) {
+		t.Errorf("untouched roots / edited exclude:\n got %q\nwant %q", c.Exclude, want)
+	}
+	if n := len(HomeExclude) - 1; !strings.Contains(c.Notice, fmt.Sprintf("added %d home exclusions to your exclude list", n)) {
+		t.Errorf("notice = %q", c.Notice)
 	}
 	if m := lists(t, p); m["roots"] != nil || m["exclude"] == nil {
 		t.Errorf("written lists: %v", m)
+	}
+	if c2, _ := Load(); c2.Notice != "" || !slices.Equal(c2.Exclude, want) {
+		t.Errorf("not idempotent: %q %q", c2.Notice, c2.Exclude)
 	}
 
 	// Edited roots, untouched exclude: roots kept, exclude upgraded.
 	p = writeConfig(t, v1([]string{"/Applications"}, legacyExclude, legacyNoise))
 	c, _ = Load()
 	if !slices.Equal(c.Roots, []string{"/Applications"}) || !slices.Equal(c.Exclude, Default().Exclude) ||
-		!strings.Contains(c.Notice, "new default exclusions") {
+		!strings.Contains(c.Notice, "new default exclusions") || strings.Contains(c.Notice, "added") {
 		t.Errorf("edited roots / untouched exclude: %+v", c)
 	}
 	if _, err := os.Stat(p + ".bak"); err != nil {

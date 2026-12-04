@@ -100,7 +100,7 @@ In your home, these noisy or huge places are also excluded: `~/Library/Caches`, 
 
 **Upgrading from 0.1.x.** Older versions scanned only `~/Library`, so a file added to `~/Desktop` was missed. They also wrote every default list into `config.yaml` (a "version 1" file without `config_version`). On the next start snapdunk checks that file once:
 - Each of `roots` and `exclude` that still **exactly** matches the old default (order doesn't matter; `~`, `/Users/you` and, under sudo, your home are treated as the same) is upgraded: it is left out of the file, so the new built-in default applies. For `roots`, that means your whole home (`~`) is now scanned.
-- **Lists you edited are kept exactly as written.** If you edited your roots, add `"~"` yourself to scan your whole home. If you edited your exclusions, consider copying the home exclusions above.
+- **Lists you edited are kept as written.** One exception: if your roots are upgraded (so your whole home is now scanned) but you had edited your exclusions, your entries are kept and the home exclusions above are appended (no duplicates), and the notice says how many were added. If you edited your roots, add `"~"` yourself to scan your whole home; your exclusions are then not changed.
 - If anything was upgraded, the original file is saved as `config.yaml.bak`, the file is rewritten once as version 2, and a one-line notice naming the backup is shown. If you edited both lists, the file isn't touched.
 
 Symlinks are recorded but never followed.

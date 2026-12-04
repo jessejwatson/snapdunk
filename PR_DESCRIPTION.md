@@ -26,7 +26,7 @@ User report (v0.1.1): a file added to `~/Desktop` between snapshots was not pick
   - New `config_version: 2`. A v2 file lists only what the user set: omitted `roots`/`exclude`/`noise` mean "use the built-in defaults", so future default changes reach users. Explicit lists are respected. The first-run file now holds only comments (syntax + the defaults, commented out) and `config_version: 2`.
   - A v1 file (no `config_version`, from 0.1.x) is upgraded **once**, list by list. The comparison ignores order and duplicates, and treats `~`, the expanded home, `$HOME` and `SUDO_USER`'s home as equal.
     - A `roots` or `exclude` list that still exactly matches the old default is dropped, so the new built-in default applies. The same goes for an untouched `noise` list.
-    - An edited list is kept verbatim. Edited exclusions do *not* gain the home exclusions; the README suggests copying them.
+    - An edited list is kept verbatim. One exception: if `roots` is upgraded (whole-home scanning starts) and `exclude` was edited, the user's entries stay as they are and the `~/` home exclusions are appended, deduplicated. The notice adds "added N home exclusions to your exclude list". If `roots` was edited, `exclude` isn't changed.
     - The original file is saved as `config.yaml.bak`, then the file is rewritten as v2.
     - A one-line notice naming the backup appears once: a TUI flash, or stderr for headless commands.
   - A v1 file with both `roots` and `exclude` edited is left byte-for-byte alone, with no `.bak`.
@@ -81,7 +81,7 @@ The Ready screen:
 | `config.TestHomeExclusions` | Every noisy path in the spec is excluded. Desktop/Documents/Downloads, prefs, Application Support data, dotfiles, `/usr/local/lib/node_modules` and system `Cache` folders are kept |
 | `config.TestTrialHomes` | `~/` exclusions apply under `<root>/Users/*` |
 | `config.TestUntouchedV1Upgraded` | An untouched v1 file (reordered, home written out) gets upgraded: `.bak` equals the original, the notice names it, the file holds only `config_version: 2`. A second load is a no-op: no notice, no new `.bak`, file unchanged |
-| `config.TestEditedV1Untouched` / `TestV1UpgradedListByList` | Edited v1 (roots + exclude): the file isn't rewritten and there's no `.bak`. Mixed: the untouched list is upgraded and the edited one is kept verbatim |
+| `config.TestEditedV1Untouched` / `TestV1UpgradedListByList` | Edited v1 (roots + exclude): the file isn't rewritten and there's no `.bak`. Roots untouched + exclude edited: roots upgraded, user entries kept in order, home exclusions appended once (deduplicated, incl. a home path written out), N in the notice, idempotent. Roots edited + exclude untouched: exclude upgraded, roots kept |
 | `config.TestV2WithoutListsUsesDefaults` / `TestV2ExplicitListsRespected` / `TestFirstRunWritesV2WithoutLists` | v2 semantics, first-run file |
 | `config.TestSudoUserHomeCountsAsTilde` / `TestLoadBareTildeRoot` | home spellings compare equal; `- ~` in roots |
 | `snapshot.TestMatcherDoubleStar` | `**` |

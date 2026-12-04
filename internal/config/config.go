@@ -91,26 +91,41 @@ func normList(ps []string) []string {
 // neither roots nor exclude is untouched there is nothing to upgrade, and
 // ok is false (the file is left alone). homeAdded reports whether the roots
 // moved from ~/Library to the whole home.
-func upgradeV1(c Config) (u Config, homeAdded, ok bool) {
+//
+// One exception to "edited lists are kept as written": when the roots are
+// upgraded (whole-home scanning starts) and exclude was edited, the user's
+// entries are kept and HomeExclude is appended (deduplicated), so the home
+// is not walked without noise filtering. added counts the appended entries.
+func upgradeV1(c Config) (u Config, homeAdded bool, added int, ok bool) {
 	if c.Version != 0 {
-		return c, false, false
+		return c, false, 0, false
 	}
 	rootsDefault := sameList(c.Roots, legacyRoots)
 	excludeDefault := c.Exclude != nil && sameList(c.Exclude, legacyExclude)
 	if !rootsDefault && !excludeDefault {
-		return c, false, false
+		return c, false, 0, false
 	}
 	u = Config{Version: CurrentVersion, Checksum: c.Checksum}
 	if !rootsDefault {
 		u.Roots = c.Roots
 	}
 	if !excludeDefault {
-		u.Exclude = c.Exclude
+		u.Exclude = slices.Clone(c.Exclude)
+		if rootsDefault {
+			have := normList(u.Exclude)
+			for _, e := range HomeExclude {
+				if !slices.Contains(have, e) {
+					u.Exclude = append(u.Exclude, e)
+					have = append(have, e)
+					added++
+				}
+			}
+		}
 	}
 	if c.Noise != nil && !sameList(c.Noise, legacyNoise) {
 		u.Noise = c.Noise
 	}
-	return u, rootsDefault, true
+	return u, rootsDefault, added, true
 }
 
 // HomeExclude are the default exclusions for noisy or huge places in a user
@@ -229,7 +244,7 @@ func Load() (Config, error) {
 		}
 	}
 	var notice string
-	if u, home, ok := upgradeV1(c); ok {
+	if u, home, added, ok := upgradeV1(c); ok {
 		bak := p + ".bak"
 		if err := os.WriteFile(bak, b, 0o644); err == nil {
 			ChownToInvoker(bak)
@@ -237,6 +252,9 @@ func Load() (Config, error) {
 				what := "now uses the new default exclusions"
 				if home {
 					what = "now scans your whole home folder (was only ~/Library)"
+				}
+				if added > 0 {
+					what += fmt.Sprintf("; added %d home exclusions to your exclude list", added)
 				}
 				notice = "Updated " + p + ": snapdunk " + what + ". Old file saved as " + bak + "."
 			}
