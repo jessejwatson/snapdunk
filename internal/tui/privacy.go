@@ -61,6 +61,9 @@ func (m Model) showPrivacy(groups []privacy.Group, preflight bool, next privNext
 func (m Model) keyPrivacy(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "o":
+		if !privacy.HasTCC(m.priv.groups) {
+			break
+		}
 		if err := openSettings(); err != nil {
 			m.flash = "Could not open System Settings: " + err.Error()
 		} else {
@@ -93,7 +96,7 @@ func (m Model) viewPrivacy() string {
 		title = "macOS privacy protection is blocking snapdunk"
 	}
 	b.WriteString(warnStyle.Render(title) + "\n\n")
-	b.WriteString(boxStyle.Render(privacy.Warning(m.priv.groups, terminalApp(), config.IsRoot())))
+	b.WriteString(boxStyle.Width(m.textWidth()).Render(privacy.Warning(m.priv.groups, terminalApp(), config.IsRoot())))
 	b.WriteString("\n\n")
 	if m.priv.preflight {
 		b.WriteString("Checked before the first snapshot, so you don't waste a scan.\n")
@@ -112,7 +115,11 @@ func (m Model) viewPrivacy() string {
 			b.WriteString("  " + g.Label + dimStyle.Render(" ("+plural(len(g.Paths), "path")+")") + "\n")
 		}
 	}
-	keys := []string{"enter", "continue anyway", "o", "open System Settings", "q", "quit"}
+	keys := []string{"enter", "continue anyway"}
+	if privacy.HasTCC(m.priv.groups) {
+		keys = append(keys, "o", "open System Settings")
+	}
+	keys = append(keys, "q", "quit")
 	if m.priv.preflight {
 		keys = append(keys, "esc", "back")
 	}
@@ -124,4 +131,10 @@ func plural(n int, w string) string {
 		return "1 " + w
 	}
 	return fmt.Sprint(n) + " " + w + "s"
+}
+
+// textWidth is the width to wrap body text to (frame padding and box
+// borders subtracted), at most 100 columns.
+func (m Model) textWidth() int {
+	return min(max(m.width-8, 40), 100)
 }

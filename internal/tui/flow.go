@@ -167,7 +167,7 @@ func (m Model) viewReady() string {
 		for i, x := range g {
 			labels[i] = x.Label
 		}
-		b.WriteString(warnStyle.Render(fmt.Sprintf("Not scanned (access denied): %s", strings.Join(labels, ", "))) + "\n")
+		b.WriteString(warnStyle.Width(m.textWidth()).Render(fmt.Sprintf("Not scanned (access denied): %s", strings.Join(labels, ", "))) + "\n")
 	}
 	if n := len(m.before.Errors); n > 0 {
 		b.WriteString(warnStyle.Render(fmt.Sprintf("%d other paths could not be read", n)) + "\n")
@@ -183,7 +183,11 @@ func (m Model) viewReady() string {
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString(dimStyle.Render("Need another location? Edit "+tildePath(config.Path(), home)))
+	if m.opts.RootOverride {
+		b.WriteString(dimStyle.Render("Only the --root folders are scanned; the roots in " + tildePath(config.Path(), home) + " are not used."))
+	} else {
+		b.WriteString(dimStyle.Render("Need another location? Edit " + tildePath(config.Path(), home)))
+	}
 	b.WriteString("\n\n" + dimStyle.Render("Need a reboot? The baseline is saved — quit, reboot, then rerun snapdunk and choose\n\"Open saved project\" → "+m.proj.Name+"."))
 	return m.frame("Ready", b.String(), simpleKeys("enter", "second snapshot", "q", "quit"))
 }
