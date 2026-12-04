@@ -121,6 +121,7 @@ Pattern syntax:
 - `a/b` matches consecutive components anywhere in the path.
 - `/a/b` is anchored at `/`.
 - Each component supports `*`, `?` and `[...]` globs. A `**` component matches any number of folders (`~/**/node_modules`).
+- Exclusions apply only **below** a scan root. A root that lies inside an excluded folder is still scanned, e.g. `--root` under `/private/var/folders` or inside a `Caches` folder; patterns matching deeper paths still apply.
 - `~` means your home folder. Quote it on its own (`"~"`): a bare `~` is "null" in YAML, though in `roots` snapdunk reads it as your home anyway.
 
 The **Ready** screen (after the baseline) lists the roots that were scanned, so you can see what's covered. Need another location? Add it to `roots` in `~/.config/snapdunk/config.yaml`.

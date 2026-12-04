@@ -21,6 +21,11 @@ User report (v0.1.1): a file added to `~/Desktop` between snapshots was not pick
   - `~/.cache`, `~/**/node_modules`, `~/.npm`, `~/.Spotlight-V100`, `~/**/.DS_Store`
 - **Scoped to the home.** The patterns are `~/`-anchored on purpose. A bare `node_modules` would also drop `/usr/local/lib/node_modules`, which is where `npm -g` installs go. A test covers this.
 - **New `**` pattern component** in the matcher: it matches any number of folders.
+- **Exclusions never hide a scan root** (`Matcher.MatchUnder`, used by the walker). This bug was found by `make test` on macOS: `t.TempDir()` is under `/private/var/folders`, a default exclusion. Every path under a `--root` there matched the anchored pattern on its full path, so the scan held only the root (1 item), with no Desktop file and no denied paths.
+  - Now a pattern only counts if the folder it matches is below the root; an explicit root wins over exclusions of itself or its ancestors.
+  - Deeper matches still apply, e.g. `Caches` inside the root.
+  - A trailing `**` matches nothing extra (`a/**` ≡ `a`).
+  - This affects every scan: TUI, `snapshot` and `export`.
 - **`--root` runs:** `~/` patterns also apply to `<root>/Users/*` (`config.ExpandPatterns` + `config.TrialHomes`). The trial folder's fake home is filtered like a real one, in the TUI, `snapshot` and `export`.
 - **Config versioning and the 0.1.x upgrade** (rules from Michael):
   - New `config_version: 2`. A v2 file lists only what the user set: omitted `roots`/`exclude`/`noise` mean "use the built-in defaults", so future default changes reach users. Explicit lists are respected. The first-run file now holds only comments (syntax + the defaults, commented out) and `config_version: 2`.
@@ -85,10 +90,11 @@ The Ready screen:
 | `config.TestV2WithoutListsUsesDefaults` / `TestV2ExplicitListsRespected` / `TestFirstRunWritesV2WithoutLists` | v2 semantics, first-run file |
 | `config.TestSudoUserHomeCountsAsTilde` / `TestLoadBareTildeRoot` | home spellings compare equal; `- ~` in roots |
 | `snapshot.TestMatcherDoubleStar` | `**` |
+| `snapshot.TestMatchUnderRootInsideExclusion` / `TestScanRootUnderExcludedPrefix` | A root under an excluded prefix (anchored or bare name) is still scanned; `Caches`/`node_modules` below it are still excluded. Fails on Linux without the fix (1 entry, like the Mac run) |
 | `snapshot.TestScanRecordsDenied` | chmod 000 folders end up in `Denied` (EACCES, not TCC), not in `Errors`, and survive save/load. Skipped as root |
 | `privacy.TestGroupDenied` / `…TrialHome` / `TestWarningText` / `TestTerminalApp` / `TestPreflight` / `TestProbes` | grouping, exact warning text, terminal names incl. the sudo/tmux fallback, preflight with chmod 000 |
 | `tui.TestPreflightWarnsBeforeFirstSnapshot` / `…SkippedWithRootOverride` / `TestWarningAfterEachSnapshot` / `TestNoWarningWhenNothingDenied` | Screen flow: preflight → `o` → esc → continue → scanning. Warning after the baseline → Ready (roots + hint), and after the second snapshot → tree |
-| `main.TestSnapshotStrict` / `TestWarnDenied` | Exit 0 vs. 2. The Desktop file is recorded; `Library/Caches` under `--root` is never scanned. Stderr text |
+| `main.TestSnapshotStrict` / `TestWarnDenied` | Also excludes the temp dir's parent, so Linux reproduces the macOS `/private/var/folders` case. Exit 0 vs. 2. The Desktop file is recorded; `Library/Caches` under `--root` is never scanned. Stderr text |
 | `make trial-headless` | Adds home noise (`Library/Caches`, `node_modules`) under `Users/trialuser` and asserts it's not in the payload; the Desktop note still is. A chmod 000 folder gives exit 0 + stderr warning, and exit 2 with `--strict` (skipped as root) |
 
 ## Verified (Linux sandbox)

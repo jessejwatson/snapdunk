@@ -129,7 +129,7 @@ func Scan(ctx context.Context, opt Options) (*Snapshot, error) {
 				}
 				return nil
 			}
-			if p != root && opt.Exclude.Match(p) {
+			if p != root && opt.Exclude.MatchUnder(p, root) {
 				if d.IsDir() {
 					return fs.SkipDir
 				}

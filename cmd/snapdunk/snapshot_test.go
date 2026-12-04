@@ -32,6 +32,10 @@ func TestSnapshotStrict(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(cache, 0o755) })
 	out := filepath.Join(t.TempDir(), "s.json.gz")
 	cfg := config.Default()
+	// On macOS t.TempDir() is under /private/var/folders, a default
+	// exclusion. Exclude the temp dir's parent here too, so Linux reproduces
+	// that: the explicit --root must still be scanned.
+	cfg.Exclude = append(cfg.Exclude, filepath.Dir(root))
 
 	if err := runSnapshot([]string{"--root", root, "--out", out}, cfg); err != nil {
 		t.Fatalf("without --strict: %v", err)

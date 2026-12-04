@@ -59,3 +59,25 @@ func TestScanRecordsDenied(t *testing.T) {
 		t.Errorf("loaded denied = %v, %v", l.Denied, err)
 	}
 }
+
+// TestScanRootUnderExcludedPrefix reproduces macOS, where t.TempDir() is in
+// /private/var/folders (a default exclusion): the explicit root must win.
+func TestScanRootUnderExcludedPrefix(t *testing.T) {
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	root := filepath.Join(base, "scan")
+	os.MkdirAll(filepath.Join(root, "Users", "u", "Desktop"), 0o755)
+	os.WriteFile(filepath.Join(root, "Users", "u", "Desktop", "note.txt"), []byte("x"), 0o644)
+	os.MkdirAll(filepath.Join(root, "Library", "Caches"), 0o755)
+	os.WriteFile(filepath.Join(root, "Library", "Caches", "c.db"), []byte("x"), 0o644)
+	excl := NewMatcher([]string{base, filepath.Base(base), "Caches"}) // anchored ancestor + bare ancestor name
+	s, err := Scan(context.Background(), Options{Roots: []string{root}, Exclude: excl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Entries[filepath.Join(root, "Users", "u", "Desktop", "note.txt")]; !ok {
+		t.Errorf("root under an excluded prefix was dropped: %d entries", len(s.Entries))
+	}
+	if _, ok := s.Entries[filepath.Join(root, "Library", "Caches")]; ok {
+		t.Error("Caches below the root not excluded")
+	}
+}
