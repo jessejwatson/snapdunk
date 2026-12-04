@@ -35,13 +35,15 @@ func newScanner(label string) scanner {
 }
 
 // start returns the commands that run the scan and animate the spinner.
-func (s *scanner) start(roots []string, cfg config.Config, checksum bool) tea.Cmd {
+//
+// trialHomes are extra homes for "~/" patterns (see config.TrialHomes).
+func (s *scanner) start(roots []string, trialHomes []string, cfg config.Config, checksum bool) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	s.started = time.Now()
 	count := s.count
-	excl := snapshot.NewMatcher(config.ExpandAll(cfg.Exclude))
 	resolved := snapshot.ResolveRoots(roots)
+	excl := snapshot.NewMatcher(config.ExpandPatterns(cfg.Exclude, trialHomes))
 	run := func() tea.Msg {
 		snap, err := snapshot.Scan(ctx, snapshot.Options{
 			Roots: resolved, Exclude: excl, Checksum: checksum, Progress: count,

@@ -25,6 +25,9 @@ type Options struct {
 	Roots []string
 	// RootOverride is true when --root was given (no root privileges needed).
 	RootOverride bool
+	// Preflight, if set, probes privacy-protected folders before the first
+	// snapshot (macOS; see privacy.Preflight). Skipped with --root.
+	Preflight func() []snapshot.Denial
 }
 
 type screen int
@@ -42,6 +45,7 @@ const (
 	scrSummary
 	scrOpen
 	scrApp
+	scrPrivacy
 )
 
 // Model is the root Bubble Tea model.
@@ -70,6 +74,9 @@ type Model struct {
 	proj    *project.Project
 	open    openState
 	appIn   textinput.Model
+	priv    privacyState
+
+	preflightDone bool // the privacy preflight ran (or was waved through)
 
 	flash string // one-line status message
 	err   error
@@ -88,6 +95,7 @@ func New(opts Options) Model {
 		mode:     snapshot.NewAndModified,
 		checksum: opts.Config.Checksum,
 	}
+	m.flash = opts.Config.Notice
 	if !opts.RootOverride && !config.IsRoot() {
 		m.scr = scrRootWarn
 	}
@@ -168,6 +176,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.keyOpen(msg)
 	case scrApp:
 		return m.keyApp(msg)
+	case scrPrivacy:
+		return m.keyPrivacy(msg)
 	}
 	return m, nil
 }
@@ -216,6 +226,8 @@ func (m Model) View() string {
 		return m.viewOpen()
 	case scrApp:
 		return m.viewApp()
+	case scrPrivacy:
+		return m.viewPrivacy()
 	}
 	return ""
 }

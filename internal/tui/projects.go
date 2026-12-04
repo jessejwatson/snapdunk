@@ -189,7 +189,7 @@ func (m Model) resume(p *project.Project) (tea.Model, tea.Cmd) {
 		}
 		m.before, m.after = before, after
 		m.changes = snapshot.Diff(before, after, m.mode)
-		noise := snapshot.NewMatcher(config.ExpandAll(m.opts.Config.Noise))
+		noise := snapshot.NewMatcher(config.ExpandPatterns(m.opts.Config.Noise, m.trialHomes()))
 		return m.restoreTree(tree.Build(m.changes, noise))
 	case project.StageApp:
 		return m.restoreTree(tree.NewRoot())
