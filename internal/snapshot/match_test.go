@@ -43,3 +43,22 @@ func TestNilMatcher(t *testing.T) {
 		t.Fatal("nil matcher should match nothing")
 	}
 }
+
+func TestMatcherDoubleStar(t *testing.T) {
+	m := NewMatcher([]string{"/Users/a/**/node_modules", "/x/**"})
+	cases := map[string]bool{
+		"/Users/a/node_modules":           true,
+		"/Users/a/node_modules/p/i.js":    true,
+		"/Users/a/src/app/node_modules/p": true,
+		"/Users/a/src/app":                false,
+		"/Users/b/node_modules":           false,
+		"/usr/local/lib/node_modules":     false,
+		"/x":                              true,
+		"/x/y/z":                          true,
+	}
+	for p, want := range cases {
+		if got := m.Match(p); got != want {
+			t.Errorf("Match(%q) = %v, want %v", p, got, want)
+		}
+	}
+}

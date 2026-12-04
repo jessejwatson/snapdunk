@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,68 @@ type Config struct {
 	Noise []string `yaml:"noise"`
 	// Checksum turns on SHA-256 comparison in "New & modified" mode by default.
 	Checksum bool `yaml:"checksum"`
+
+	// Notice is a one-line message for the user from Load (not saved).
+	Notice string `yaml:"-"`
+}
+
+// legacyRoots and legacyExclude are the defaults snapdunk 0.1.x wrote to
+// config.yaml on first run. A file still holding exactly these was never
+// edited, so Load upgrades it to the current defaults.
+var legacyRoots = []string{"/Applications", "/Library", "/usr/local", "/opt", "/private/etc", "~/Library"}
+
+var legacyExclude = []string{
+	"Caches", "Logs", "/private/var/log", "/private/var/folders", "/private/var/vm", "swapfile*",
+	".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100", ".TemporaryItems", ".Trashes", ".DS_Store",
+	"Backups.backupdb", ".MobileBackups", "com.apple.TimeMachine.*", "/Volumes",
+	"~/Library/Application Support/snapdunk", "~/.config/snapdunk",
+}
+
+// upgradeLegacy replaces untouched 0.1.x default roots (and, with them, the
+// untouched default exclusions) by the current defaults; edited exclusions
+// only gain HomeExclude. Edited roots are left alone. Reports whether
+// anything changed.
+func upgradeLegacy(c *Config) bool {
+	if !slices.Equal(c.Roots, legacyRoots) {
+		return false
+	}
+	d := Default()
+	c.Roots = d.Roots
+	if c.Exclude == nil || slices.Equal(c.Exclude, legacyExclude) {
+		c.Exclude = d.Exclude
+		return true
+	}
+	// Edited exclusions are kept; the home ones are added so the wider scan
+	// does not walk caches, iCloud or node_modules.
+	for _, e := range HomeExclude {
+		if !slices.Contains(c.Exclude, e) {
+			c.Exclude = append(c.Exclude, e)
+		}
+	}
+	return true
+}
+
+// HomeExclude are the default exclusions for noisy or huge places in a user
+// home. "~" is the invoking user's home (and <root>/Users/* for --root runs,
+// see ExpandPatterns); "**" matches any number of folders.
+var HomeExclude = []string{
+	"~/Library/Caches",
+	"~/Library/Logs",
+	"~/.Trash",
+	"~/Library/Containers/*/Data/Library/Caches",
+	"~/Library/Application Support/*/Cache*",
+	"~/Library/CloudStorage",
+	"~/Library/Mobile Documents",
+	"~/Library/Metadata",
+	"~/Library/Biome",
+	"~/Library/Saved Application State",
+	"~/Library/HTTPStorages",
+	"~/Library/WebKit",
+	"~/.cache",
+	"~/**/node_modules",
+	"~/.npm",
+	"~/.Spotlight-V100",
+	"~/**/.DS_Store",
 }
 
 // Default returns the built-in configuration.
@@ -36,9 +99,9 @@ func Default() Config {
 			"/usr/local",
 			"/opt",
 			"/private/etc",
-			"~/Library",
+			"~",
 		},
-		Exclude: []string{
+		Exclude: append([]string{
 			// caches and logs
 			"Caches",
 			"Logs",
@@ -62,7 +125,7 @@ func Default() Config {
 			// snapdunk's own state
 			"~/Library/Application Support/snapdunk",
 			"~/.config/snapdunk",
-		},
+		}, HomeExclude...),
 		Noise: []string{
 			"Preferences/com.apple.*",
 			"Preferences/ByHost/com.apple.*",
@@ -102,7 +165,26 @@ func Load() (Config, error) {
 	if err := yaml.Unmarshal(b, &c); err != nil {
 		return Default(), fmt.Errorf("parse %s: %w", p, err)
 	}
+	// YAML reads a bare ~ as null (and drops it from a []string); in roots
+	// it can only mean the home.
+	var raw struct {
+		Roots []*string `yaml:"roots"`
+	}
+	if yaml.Unmarshal(b, &raw) == nil && len(raw.Roots) != len(c.Roots) {
+		c.Roots = c.Roots[:0]
+		for _, r := range raw.Roots {
+			if r == nil || strings.TrimSpace(*r) == "" {
+				c.Roots = append(c.Roots, "~")
+			} else {
+				c.Roots = append(c.Roots, *r)
+			}
+		}
+	}
 	d := Default()
+	if upgradeLegacy(&c) {
+		c.Notice = "Updated " + p + ": snapdunk now scans your whole home folder (was only ~/Library)."
+		_ = Save(p, c)
+	}
 	if len(c.Roots) == 0 {
 		c.Roots = d.Roots
 	}
@@ -158,6 +240,33 @@ func ExpandHome(p string) string {
 		return filepath.Join(UserHome(), p[2:])
 	}
 	return p
+}
+
+// ExpandPatterns expands exclusion/noise patterns. A pattern starting with
+// "~/" applies to the invoking user's home and to every extra home given
+// (e.g. "<root>/Users/*" for a --root trial run, see TrialHomes); other
+// patterns pass through unchanged.
+func ExpandPatterns(pats []string, extraHomes []string) []string {
+	out := make([]string, 0, len(pats))
+	for _, p := range pats {
+		out = append(out, ExpandHome(p))
+		if p == "~" || strings.HasPrefix(p, "~/") {
+			for _, h := range extraHomes {
+				out = append(out, h+strings.TrimPrefix(p, "~"))
+			}
+		}
+	}
+	return out
+}
+
+// TrialHomes returns "<root>/Users/*" for each root, so home-relative
+// patterns also apply to fake user homes inside a --root folder.
+func TrialHomes(roots []string) []string {
+	out := make([]string, len(roots))
+	for i, r := range roots {
+		out[i] = filepath.Join(r, "Users", "*")
+	}
+	return out
 }
 
 // ExpandAll applies ExpandHome to each element.

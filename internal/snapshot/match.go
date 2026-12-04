@@ -12,7 +12,8 @@ import (
 //   - "a/b"       consecutive components anywhere in the path.
 //   - "/a/b"      anchored at the filesystem root; matches /a/b and below.
 //
-// Each component may use filepath.Match globs (*, ?, [...]). A matched
+// Each component may use filepath.Match globs (*, ?, [...]); a "**"
+// component matches any number of components (including none). A matched
 // directory implies all of its descendants are matched.
 type Matcher struct {
 	pats []pattern
@@ -64,11 +65,26 @@ func (m *Matcher) Match(path string) bool {
 	return false
 }
 
+// windowMatch reports whether parts match comps starting at index at. The
+// pattern only needs to match a prefix of comps[at:] (descendants of a
+// matched directory are matched too).
 func windowMatch(parts, comps []string, at int) bool {
-	if at+len(parts) > len(comps) {
-		return false
-	}
 	for j, pp := range parts {
+		if pp == "**" {
+			rest := parts[j+1:]
+			if len(rest) == 0 {
+				return true
+			}
+			for k := at + j; k < len(comps); k++ {
+				if windowMatch(rest, comps, k) {
+					return true
+				}
+			}
+			return false
+		}
+		if at+j >= len(comps) {
+			return false
+		}
 		ok, err := filepath.Match(pp, comps[at+j])
 		if err != nil || !ok {
 			return false
